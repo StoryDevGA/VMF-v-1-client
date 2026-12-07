@@ -3,7 +3,7 @@ import { Button } from '../../components/Button'
 import { Card } from '../../components/Card'
 import { Dialog } from '../../components/Dialog'
 import { Textarea } from '../../components/Textarea'
-import { useGetEvidencePackageQuery, useLazyGetEvidencePackageReceiptQuery, useBatchReviewEvidenceMutation,
+import { useGetEvidencePackageQuery, useLazyGetEvidencePackageQuery, useLazyGetEvidencePackageReceiptQuery, useBatchReviewEvidenceMutation,
   useFreezeEvidencePackageMutation, useSaveEvidencePackageMutation } from '../../store/api/runtimeInstanceApi.js'
 import { getSessionRevision, subscribeToSession } from '../../utils/tokenStorage.js'
 import { readEvidencePackage, verifyEvidencePackageReceipt, verifyEvidencePackageLinks } from './evidencePackageModel.js'
@@ -46,6 +46,7 @@ export default function EvidencePackagePanel(props) {
 
 function ScopedEvidencePackagePanel({ scope, session, stateVersion, canInspect, locked = false, readOnly = false, onRecorded, onOpenSource }) {
   const query = useGetEvidencePackageQuery({ ...scope, sessionRevision: session }, { skip: !canInspect, refetchOnMountOrArgChange: true })
+  const [readBasis] = useLazyGetEvidencePackageQuery()
   const [readReceipt] = useLazyGetEvidencePackageReceiptQuery()
   const [batch] = useBatchReviewEvidenceMutation(), [freeze] = useFreezeEvidencePackageMutation(), [save] = useSaveEvidencePackageMutation()
   const [dialog, setDialog] = useState(null), [rationale, setRationale] = useState(''), [feedback, setFeedback] = useState(null)
@@ -154,15 +155,15 @@ function ScopedEvidencePackagePanel({ scope, session, stateVersion, canInspect, 
         if (!owned()) return
       }
       attempt.current = null
-      const refreshed = await query.refetch()
+      const refreshed = await readBasis({ ...scope, sessionRevision: session }, false)
       if (!owned()) return
       const related = onRecorded ? await onRecorded() : true
       if (!owned()) return
-      if (refreshed.error || !related) throw new Error('Saved receipt verified; current related reads could not be refreshed. Inspect before continuing.')
+      if (!refreshed || refreshed.error || !related) throw new Error('Saved receipt verified; current related reads could not be refreshed. Inspect before continuing.')
       setBlocked(false); setRationale('')
       setFeedback({ error: false, message: `${command.kind === 'BATCH' ? 'Batch decisions' : command.kind === 'FREEZE' ? 'Package membership' : 'Evidence package'} saved and reopened. Receipt ${receipt.receiptId}. ${reopened.currency === 'STALE' ? 'This recorded result is historical; inspect the current basis.' : 'Workspace locking and publication remain separate.'}` })
     } catch (error) {
-      if (owned()) setFeedback({ error: true, message: `${error?.data?.error?.message || error?.data?.message || error.message || 'The command could not be confirmed.'} Refresh and inspect before explicit recovery.` })
+      if (owned()) setFeedback({ error: true, message: `${error?.data?.error?.message || error?.data?.message || error.message || 'The command could not be confirmed.'} ${attempt.current ? 'Refresh and inspect before explicit recovery.' : 'The command was saved and its receipt verified. Refresh current reads; do not resubmit it.'}` })
     } finally { inFlight.current = false; if (frame.current) setBusy(false) }
   }
   const inspectRecorded = async event => {

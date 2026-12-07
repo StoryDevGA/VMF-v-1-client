@@ -4,10 +4,11 @@ import { webcrypto } from 'node:crypto'
 import EvidencePackagePanel from './EvidencePackagePanel.jsx'
 import { scope, version, preview, wrapReceipt, frozenFixture, packageFixture } from '../../test/evidencePackageFixture.js'
 
-const state = vi.hoisted(() => ({ query: {}, refetch: vi.fn(), read: vi.fn(), batch: vi.fn(), freeze: vi.fn(), save: vi.fn(), session: 1 }))
+const state = vi.hoisted(() => ({ query: {}, refetch: vi.fn(), readBasis: vi.fn(), read: vi.fn(), batch: vi.fn(), freeze: vi.fn(), save: vi.fn(), session: 1 }))
 vi.mock('../../utils/tokenStorage.js', () => ({ getSessionRevision: () => state.session, subscribeToSession: () => () => {} }))
 vi.mock('../../store/api/runtimeInstanceApi.js', () => ({
   useGetEvidencePackageQuery: () => ({ ...state.query, refetch: state.refetch }),
+  useLazyGetEvidencePackageQuery: () => [state.readBasis],
   useLazyGetEvidencePackageReceiptQuery: () => [state.read],
   useBatchReviewEvidenceMutation: () => [state.batch], useFreezeEvidencePackageMutation: () => [state.freeze], useSaveEvidencePackageMutation: () => [state.save],
 }))
@@ -17,6 +18,7 @@ beforeEach(() => {
   vi.clearAllMocks(); vi.stubGlobal('crypto', webcrypto); state.session = 1
   receipts = new Map(); state.query = { currentData: preview() }
   state.refetch.mockImplementation(async () => ({ data: state.query.currentData }))
+  state.readBasis.mockImplementation(async () => ({ data: state.query.currentData }))
   state.read.mockImplementation(command => ({ unwrap: async () => receipts.get(command.receiptId) }))
   state.batch.mockImplementation(command => {
     const response = wrapReceipt('BATCH', { inputPopulationHash: command.body.expectedPopulationHash,
@@ -63,6 +65,29 @@ it('requires valid supplied acceptance notes and retains exclusions instead of a
   fireEvent.change(screen.getByRole('textbox', { name: 'Optional shared acceptance note' }), { target: { value: 'short' } })
   expect(screen.getByRole('button', { name: 'Confirm batch acceptance' })).toBeDisabled()
   expect(screen.getByRole('dialog')).toHaveTextContent('Rejected')
+})
+it('reports a post-commit read failure as saved without suggesting mutation recovery', async () => {
+  state.readBasis.mockResolvedValue({ error: { status: 503 } })
+  render(<EvidencePackagePanel {...props()} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Accept all eligible' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm batch acceptance' }))
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('The command was saved and its receipt verified'))
+  expect(screen.getByRole('alert')).not.toHaveTextContent('explicit recovery')
+  expect(screen.queryByRole('button', { name: 'Recover original command' })).not.toBeInTheDocument()
+  expect(state.batch).toHaveBeenCalledOnce()
+})
+it.each(['session', 'scope'])('does not apply a late lazy package refresh after %s departure', async kind => {
+  let finish
+  state.readBasis.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+  const options = props(), page = render(<EvidencePackagePanel {...options} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Accept all eligible' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm batch acceptance' }))
+  await waitFor(() => expect(state.readBasis).toHaveBeenCalledOnce())
+  if (kind === 'session') state.session += 1
+  else page.rerender(<EvidencePackagePanel {...options} scope={{ ...scope, tenantId: 'departed' }} />)
+  await act(async () => finish({ data: preview() }))
+  expect(options.onRecorded).not.toHaveBeenCalled()
+  expect(screen.queryByText(/Batch decisions saved and reopened/)).not.toBeInTheDocument()
 })
 
 it('blocks an ambiguous command until explicit refresh and recovers the original identity after lock', async () => {
@@ -124,7 +149,8 @@ it('verifies its batch response across invalidation before the response and refr
   fireEvent.click(screen.getByRole('button', { name: 'Confirm batch acceptance' }))
   state.query = { ...state.query, isFetching: true }
   page.rerender(<EvidencePackagePanel {...options} canInspect={false} />)
-  state.refetch.mockImplementation(async () => {
+  state.refetch.mockImplementation(() => { throw new Error('Cannot refetch a query that has not been started yet.') })
+  state.readBasis.mockImplementation(async () => {
     const next = { ...preview(), control: { ...preview().control, stateVersion: 'next-state' } }
     state.query = { currentData: next }
     page.rerender(<EvidencePackagePanel {...options} stateVersion="next-state" />)
@@ -134,6 +160,8 @@ it('verifies its batch response across invalidation before the response and refr
   await waitFor(() => expect(options.onRecorded).toHaveBeenCalledOnce())
   expect(state.batch).toHaveBeenCalledOnce()
   expect(state.read).toHaveBeenCalledWith(expect.objectContaining({ receiptId: 'batch' }), false)
+  expect(state.readBasis).toHaveBeenCalledWith({ ...scope, sessionRevision: state.session }, false)
+  expect(state.refetch).not.toHaveBeenCalled()
   expect(screen.queryByRole('button', { name: 'Recover original command' })).not.toBeInTheDocument()
   expect(screen.getByRole('status')).toHaveTextContent('Batch decisions saved and reopened')
   expect(screen.getByRole('button', { name: 'Refresh package reads' })).toBeEnabled()
@@ -160,7 +188,7 @@ it('finishes explicit original-key recovery across its own invalidation and keep
   fireEvent.click(screen.getByRole('button', { name: 'Recover original command' }))
   state.query = { currentData: next, isFetching: true }
   page.rerender(<EvidencePackagePanel {...options} stateVersion="next-state" canInspect={false} />)
-  state.refetch.mockImplementation(async () => {
+  state.readBasis.mockImplementation(async () => {
     state.query = { currentData: next }; page.rerender(<EvidencePackagePanel {...options} stateVersion="next-state" />)
     return { data: next }
   })

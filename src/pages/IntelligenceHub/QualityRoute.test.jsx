@@ -31,9 +31,12 @@ vi.mock('../../store/api/runtimeInstanceApi.js', () => ({
   // Package behavior is verified in its dedicated panel suite; these route fixtures expose an unavailable package read.
   // Existing Context research reads are explicitly unavailable in these non-research route fixtures.
   useGetResearchConfigurationQuery: () => ({ error: { status: 503 }, refetch: state.refresh }),
-  useSaveResearchConfigurationMutation: () => [vi.fn()],
+  useGetWebResearchRunsQuery: () => ({ error: { status: 503 }, isUninitialized: true, refetch: vi.fn() }),
+  useGetWebResearchRunQuery: () => ({ error: { status: 503 }, isUninitialized: true, refetch: vi.fn() }),
+  useStartWebResearchRunMutation: () => [vi.fn()],
   useCancelAcquisitionRunMutation: () => [vi.fn()],
   useGetEvidencePackageQuery: () => ({ error: { status: 503 }, refetch: vi.fn() }),
+  useLazyGetEvidencePackageQuery: () => [vi.fn()],
   useLazyGetEvidencePackageReceiptQuery: () => [vi.fn()],
   useBatchReviewEvidenceMutation: () => [vi.fn()],
   useFreezeEvidencePackageMutation: () => [vi.fn()],

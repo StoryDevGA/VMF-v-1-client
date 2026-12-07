@@ -89,10 +89,13 @@ function NativeOriginalDetails({ source, scope, reference }) {
   const read = current && requested && !query.isFetching && !query.error
     ? getRecordedOriginalRead(query.currentData, source, scope) : null
   if (!current) return null
-  const attribution = reference.policy.nativeResearch.grant.attribution
+  const attribution = reference.policy.nativeResearch?.grant.attribution
+  const access = reference.policy.webResearch?.access
   return <section aria-label="Retained original material">
     <h3>Retained original material</h3>
-    <p>{attribution.publisher}: {attribution.statement} <a href={attribution.licenceUrl} target="_blank" rel="noreferrer">Licence</a></p>
+    {access ? <><p>Public access observed. Recorded licence: {access.licence}. This observation does not establish permission to reuse the material.</p>
+      <p>Attribution: {access.attribution || 'Not recorded'}. Reference: {access.reference || 'Not recorded'}.</p></>
+      : <p>{attribution.publisher}: {attribution.statement} <a href={attribution.licenceUrl} target="_blank" rel="noreferrer">Licence</a></p>}
     <Button size="sm" onClick={() => setRequested(true)} disabled={requested}>Read retained material</Button>
     {requested && query.isFetching ? <p role="status">Reading retained material…</p> : null}
     {requested && !query.isFetching && !read ? <p role="alert">Retained material is unavailable or could not be verified for this read. Reload before continuing.</p> : null}

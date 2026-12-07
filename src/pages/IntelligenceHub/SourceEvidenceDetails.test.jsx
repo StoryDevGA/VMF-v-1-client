@@ -41,6 +41,42 @@ it('reads on request and shows escaped, whitespace-preserving captured text and 
   expect(text.value).toBe(args.text);expect(text.readOnly).toBe(true);expect(view.container.querySelector('script')).toBeNull()
   expect(screen.getByRole('link',{name:'Licence'}).getAttribute('href')).toBe('https://unit.example/licence')
 })
+it('reuses retained-original inspection for direct research and shows UNKNOWN without a publisher grant', () => {
+  const args = sample(), ref = args.source.originalContentRef, capture = args.source.sourceCapture
+  delete ref.policy.nativeResearch
+  ref.policy.effectiveDate = '2026-11-19'
+  ref.policy.webResearch = { runId: capture.captureReceipt.runId, attemptId: capture.captureReceipt.attemptId,
+    captureAuditId: 'e'.repeat(24), capture, access: { observed: 'PUBLIC_ACCESS', licence: 'UNKNOWN', reference: null, attribution: null } }
+  read.mockReturnValue({ currentData: args.data, isFetching: false })
+  render(<SourceEvidenceDetails {...args} />)
+  expect(screen.getByText(/Recorded licence: UNKNOWN/)).toBeTruthy()
+  expect(screen.queryByRole('link', { name: 'Licence' })).toBeNull()
+  expect(screen.queryByText('Unit attribution')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Read retained material' }))
+  expect(screen.getByLabelText('Full captured text from retained original').value).toBe(args.text)
+  expect(screen.getByText(/does not establish permission to reuse/)).toBeTruthy()
+})
+it('shows a model-selected exact passage as an unverified source assertion without changing its pending decision', () => {
+  const args = sample(), capture = args.source.sourceCapture
+  capture.captureTextHash = 'sha256:' + createHash('sha256').update(args.text).digest('hex')
+  const item = { evidenceObjectId: 'unit-selected-passage', sourceId: args.source.sourceId, stateVersion: args.stateVersion,
+    sourceStateVersion: args.stateVersion, reviewStatus: 'PENDING', evidenceSupportAvailability: 'RECORDED', evidenceSupport: {
+      contractVersion: 'evidence-support.v1', sourceId: args.source.sourceId, originalContentHash: capture.originalContentHash,
+      captureTextHash: capture.captureTextHash, coordinateSystem: 'UTF16_CODE_UNIT', start: 0, end: args.text.length,
+      exactExcerpt: args.text, excerptHash: capture.captureTextHash, statementOrigin: 'MODEL_SELECTED_EXACT_SOURCE_PASSAGE',
+      epistemicType: 'SOURCE_ASSERTION', supportStatus: 'EXACT_CAPTURE_SPAN_VERIFIED',
+      restrictions: ['EXTRACTED_TEXT_COORDINATES_ONLY', 'SOURCE_ASSERTION_NOT_INDEPENDENTLY_VERIFIED'],
+    } }
+  const before = structuredClone(item)
+  const view = render(<SourceEvidenceDetails {...args} item={item} />)
+  expect(screen.getByText('MODEL_SELECTED_EXACT_SOURCE_PASSAGE')).toBeTruthy()
+  expect(screen.getByText('SOURCE_ASSERTION')).toBeTruthy()
+  expect(view.container.querySelector('script')).toBeNull()
+  expect(screen.getByText('Exact recorded excerpt').nextElementSibling.textContent).toBe(args.text)
+  expect(screen.getByText(/Recorded capture and support do not establish source authenticity, independent verification, evidence acceptance/)).toBeTruthy()
+  expect(screen.queryByText(/Exact extracted-text support unavailable/)).toBeNull()
+  expect(item).toEqual(before)
+})
 it('shows loading and refuses stale cached data after error or mismatched state',()=>{
   const args=sample();read.mockReturnValue({currentData:args.data,isFetching:true})
   const view=render(<SourceEvidenceDetails {...args}/>);fireEvent.click(screen.getByRole('button',{name:'Read retained material'}))

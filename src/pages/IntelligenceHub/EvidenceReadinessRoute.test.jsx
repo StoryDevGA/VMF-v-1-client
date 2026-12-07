@@ -1,4 +1,4 @@
-import { render as renderWithDOM, screen } from '@testing-library/react'
+import { render as renderWithDOM, screen, within } from '@testing-library/react'
 import { configureStore } from '@reduxjs/toolkit'
 import { Provider } from 'react-redux'
 import userEvent from '@testing-library/user-event'
@@ -23,9 +23,12 @@ vi.mock('../../store/api/runtimeInstanceApi.js', () => ({
   // Package behavior is verified in its dedicated panel suite; these route fixtures expose an unavailable package read.
   // Existing Context research reads are explicitly unavailable in these non-research route fixtures.
   useGetResearchConfigurationQuery: () => ({ error: { status: 503 }, refetch: state.refresh }),
-  useSaveResearchConfigurationMutation: () => [vi.fn()],
+  useGetWebResearchRunsQuery: () => ({ error: { status: 503 }, isUninitialized: true, refetch: vi.fn() }),
+  useGetWebResearchRunQuery: () => ({ error: { status: 503 }, isUninitialized: true, refetch: vi.fn() }),
+  useStartWebResearchRunMutation: () => [vi.fn()],
   useCancelAcquisitionRunMutation: () => [vi.fn()],
   useGetEvidencePackageQuery: () => ({ error: { status: 503 }, refetch: vi.fn() }),
+  useLazyGetEvidencePackageQuery: () => [vi.fn()],
   useLazyGetEvidencePackageReceiptQuery: () => [vi.fn()],
   useBatchReviewEvidenceMutation: () => [vi.fn()],
   useFreezeEvidencePackageMutation: () => [vi.fn()],
@@ -85,17 +88,20 @@ describe('Evidence readiness selected-context integration', () => {
     state.candidateCurrent = current
     const user = userEvent.setup()
     const rendered = show()
-    await user.click(screen.getByRole('button', { name: 'Advanced evidence inspection' }))
-    await user.click(screen.getByRole('button', { name: '← Review', exact: true }))
-    expect(screen.getByRole('tab', { name: 'Review', exact: true })).toHaveAttribute('aria-selected', 'true')
+    const tabs = within(screen.getByRole('tablist', { name: 'Intelligence Hub views' }))
+    const panel = () => within(screen.getByRole('tabpanel', { name: 'Readiness & publish' }))
+    await user.click(panel().getByRole('button', { name: 'Advanced evidence inspection' }))
+    await user.click(panel().getByRole('button', { name: '← Review', exact: true }))
+    expect(tabs.getByRole('tab', { name: 'Review', exact: true })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByLabelText('Current route')).toHaveTextContent('/app/intelligence?runtimeInstanceId=root&revisionId=rev-2&view=review')
-    await user.click(screen.getByRole('tab', { name: 'Readiness & publish', exact: true }))
-    await user.click(screen.getByRole('button', { name: 'Inspect evidence readiness', exact: true }))
-    await user.click(screen.getByText('Advanced evidence inspection', { selector: 'summary' }))
-    await user.click(screen.getByRole('button', { name: 'Open evidence readiness' }))
-    await user.click(screen.getByRole('button', { name: 'Advanced evidence inspection' }))
-    await user.click(screen.getByRole('button', { name: 'Readiness & publish →', exact: true }))
-    expect(screen.getByRole('tab', { name: 'Readiness & publish', exact: true })).toHaveAttribute('aria-selected', 'true')
+    await user.click(tabs.getByRole('tab', { name: 'Readiness & publish', exact: true }))
+    await user.click(panel().getByRole('button', { name: 'Inspect evidence readiness', exact: true }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Detailed evidence readiness' }))
+    await user.click(dialog.getByText('Advanced evidence inspection', { selector: 'summary' }))
+    await user.click(dialog.getByRole('button', { name: 'Open evidence readiness' }))
+    await user.click(panel().getByRole('button', { name: 'Advanced evidence inspection' }))
+    await user.click(panel().getByRole('button', { name: 'Readiness & publish →', exact: true }))
+    expect(tabs.getByRole('tab', { name: 'Readiness & publish', exact: true })).toHaveAttribute('aria-selected', 'true')
     const route = screen.getByLabelText('Current route').textContent
     expect(route).toBe('/app/intelligence?runtimeInstanceId=root&revisionId=rev-2&view=readiness-publish')
     expect(state.refresh).not.toHaveBeenCalled()
@@ -116,16 +122,18 @@ describe('Evidence readiness selected-context integration', () => {
   it('keeps eight primary keyboard destinations and exposes evidence readiness inside publish', async () => {
     const user = userEvent.setup()
     show()
-    await user.click(screen.getByRole('tab', { name: 'Review', exact: true }))
+    const tabs = within(screen.getByRole('tablist', { name: 'Intelligence Hub views' }))
+    const panel = () => within(screen.getByRole('tabpanel', { name: 'Readiness & publish' }))
+    await user.click(tabs.getByRole('tab', { name: 'Review', exact: true }))
     await user.keyboard('{ArrowRight}')
-    expect(screen.getByRole('tab', { name: 'Readiness & publish', exact: true })).toHaveAttribute('aria-selected', 'true')
-    await user.click(screen.getByRole('button', { name: 'Inspect evidence readiness', exact: true }))
+    expect(tabs.getByRole('tab', { name: 'Readiness & publish', exact: true })).toHaveAttribute('aria-selected', 'true')
+    await user.click(panel().getByRole('button', { name: 'Inspect evidence readiness', exact: true }))
     expect(screen.getByRole('dialog', { name: 'Detailed evidence readiness' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Readiness & publish', exact: true })).toHaveAttribute('aria-selected', 'true')
-    await user.click(screen.getByRole('button', { name: 'Return to Readiness & publish' }))
-    await user.click(screen.getByRole('tab', { name: 'Readiness & publish', exact: true }))
+    expect(tabs.getByRole('tab', { name: 'Readiness & publish', exact: true })).toHaveAttribute('aria-selected', 'true')
+    await user.click(within(screen.getByRole('dialog', { name: 'Detailed evidence readiness' })).getByRole('button', { name: 'Return to Readiness & publish' }))
+    await user.click(tabs.getByRole('tab', { name: 'Readiness & publish', exact: true }))
     await user.keyboard('{ArrowLeft}')
-    expect(screen.getByRole('tab', { name: 'Review', exact: true })).toHaveAttribute('aria-selected', 'true')
+    expect(tabs.getByRole('tab', { name: 'Review', exact: true })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('link', { name: '← Back' })).toHaveAttribute('href', '/app/runtime/rev-2')
     expect(state.refresh).not.toHaveBeenCalled()
   })

@@ -1,13 +1,13 @@
-import { readResearchAvailability, readFixtureStart, buildFixtureStartPayload } from './publicResearchConfiguration.js'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, useLocation } from 'react-router-dom'
+import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearTokens, setTokens, getSessionRevision } from '../../utils/tokenStorage.js'
 import ContextAcquisitionView from './ContextAcquisitionView.jsx'
 import { emptyCustomerResearchFields, readCustomerResearchDeclaration } from '../../utils/customerSuppliedResearch.js'
-const calls = vi.hoisted(() => ({ execute: vi.fn(), update: vi.fn(), availability: vi.fn(), history: vi.fn(), saveConfig: vi.fn(), configRead: {}, configRefetch: vi.fn(), lookupRead: {}, lookupRefetch: vi.fn(), lookupArgs: vi.fn() }))
-vi.mock('../../store/api/runtimeInstanceApi.js', () => ({ useGetAcquisitionRunsQuery: (...args) => { calls.lookupArgs(...args); return calls.lookupRead }, useGetRuntimeStateSourcesQuery: () => ({ error: { status: 503 } }), useGetAcquisitionRunQuery: () => ({}), useGetResearchConfigurationQuery: () => calls.configRead, useSaveResearchConfigurationMutation: () => [calls.saveConfig], useExecuteRuntimeActionMutation: () => [calls.execute], useUpdateRuntimeDiscoveryInputsMutation: () => [calls.update] }))
+const calls = vi.hoisted(() => ({ execute: vi.fn(), update: vi.fn(), availability: vi.fn(), history: vi.fn(), direct: vi.fn(), configRead: {}, configRefetch: vi.fn(), lookupRead: {}, lookupRefetch: vi.fn(), lookupArgs: vi.fn() }))
+vi.mock('../../store/api/runtimeInstanceApi.js', () => ({ useGetAcquisitionRunsQuery: (...args) => { calls.lookupArgs(...args); return calls.lookupRead }, useGetRuntimeStateSourcesQuery: () => ({ error: { status: 503 } }), useGetAcquisitionRunQuery: () => ({}), useGetResearchConfigurationQuery: () => calls.configRead, useExecuteRuntimeActionMutation: () => [calls.execute], useUpdateRuntimeDiscoveryInputsMutation: () => [calls.update] }))
+vi.mock('./DirectWebResearchPanel.jsx', () => ({ default: props => { calls.direct(props); return <section data-testid="direct-research">Direct web research test boundary</section> } }))
 vi.mock('./PostLockSubmissionPanel.jsx', () => ({ default: props => {
   calls.availability(props)
   return props.active && props.locked ? <form aria-label="Post-lock submission test boundary"><p>Availability read boundary</p></form> : null
@@ -83,65 +83,84 @@ describe('document-only Context acquisition', () => {
     expect(calls.execute).not.toHaveBeenCalled()
   })
 })
-beforeEach(() => { calls.lookupRead = { refetch: calls.lookupRefetch }; calls.lookupRefetch.mockReset(); calls.lookupArgs.mockReset(); calls.configRead = { currentData: configurationFixture(), refetch: calls.configRefetch }; calls.saveConfig.mockReset(); calls.configRefetch.mockReset(); vi.restoreAllMocks(); calls.execute.mockReset(); calls.update.mockReset(); calls.availability.mockReset();
+beforeEach(() => { calls.lookupRead = { refetch: calls.lookupRefetch }; calls.direct.mockReset(); calls.lookupRefetch.mockReset(); calls.lookupArgs.mockReset(); calls.configRead = { currentData: configurationFixture(), refetch: calls.configRefetch }; calls.configRefetch.mockReset(); vi.restoreAllMocks(); calls.execute.mockReset(); calls.update.mockReset(); calls.availability.mockReset();
   const respond = args => ({ unwrap: () => Promise.resolve({ acquisitionRun: receiptFor(args.body.requestKey) }) })
   calls.execute.mockImplementation(respond); calls.update.mockImplementation(respond)
 })
 describe('Context governed acquisition', () => {
-  it.each(['eligible', 'locked', 'loading', 'read-only', 'missing brief'])('gates research preparation and explains execution availability without acquisition for %s', async kind => {
-    const user = userEvent.setup(), props = base()
+  it.each(['eligible', 'locked', 'loading', 'read-only', 'missing brief'])('passes the current brief and authority to direct research for %s', kind => {
+    const props = base()
     if (kind === 'locked') props.locked = true
     if (kind === 'loading') props.loading = true
     if (kind === 'read-only') props.authority = { canAcquire: false }
     if (kind === 'missing brief') props.discovery = {}
     render(<MemoryRouter><ContextAcquisitionView {...props} /></MemoryRouter>)
-    if (kind === 'locked') {
-      expect(screen.queryByRole('checkbox', { name: 'Research public information' })).not.toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Acquire new evidence' })).toBeDisabled()
-      expect(calls.execute).not.toHaveBeenCalled(); expect(calls.update).not.toHaveBeenCalled()
-      return
+    if (kind === 'locked') expect(screen.queryByTestId('direct-research')).not.toBeInTheDocument()
+    else {
+      const direct = calls.direct.mock.calls.at(-1)[0]
+      expect(direct.scope).toEqual({ runtimeInstanceId: props.runtimeInstanceId, customerId: props.customerId, tenantId: props.tenantId })
+      expect(direct.disabled).toBe(kind !== 'eligible')
+      expect(direct.brief.companyName).toBe(kind === 'missing brief' ? '' : inputValues.companyName)
     }
-    const checkbox = screen.getByRole('checkbox', { name: 'Research public information' })
-    if (kind === 'eligible') expect(checkbox).toBeEnabled()
-    else expect(checkbox).toBeDisabled()
-    expect(checkbox).not.toBeChecked()
-    expect(checkbox).toHaveAccessibleDescription('Prepare source choices from this brief. Live research remains unavailable; selecting or configuring settings does not start a run.')
-    await user.click(checkbox)
-    await user.click(screen.getByRole('button', { name: 'Research availability' }))
-    const dialog = screen.getByRole('dialog', { name: 'Research availability' })
-    expect(within(dialog).getByText(/Research settings can be saved separately/)).toBeVisible()
-    expect(within(dialog).getByText(/licensing, retention, regional and operating limits/)).toBeVisible()
-    expect(within(dialog).queryByRole('combobox')).not.toBeInTheDocument()
-    expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument()
-    expect(within(dialog).queryByText('Run history test boundary')).not.toBeInTheDocument()
-    expect(within(dialog).queryByRole('button', { name: /start|save|apply/i })).not.toBeInTheDocument()
-    await user.click(within(dialog).getByRole('button', { name: 'Back to Context' }))
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Research availability' })).toHaveFocus()
-    expect(calls.execute).not.toHaveBeenCalled()
-    expect(calls.update).not.toHaveBeenCalled()
+    expect(calls.execute).not.toHaveBeenCalled(); expect(calls.update).not.toHaveBeenCalled()
   })
-  it('returns Research availability focus on native Escape and closes on departure, scope and session replacement', async () => {
-    const user = userEvent.setup(), props = base()
-    const view = render(<MemoryRouter><ContextAcquisitionView {...props} /></MemoryRouter>)
-    const open = () => user.click(screen.getByRole('button', { name: 'Research availability' }))
-    await open()
-    fireEvent(screen.getByRole('dialog'), new Event('cancel', { bubbles: true, cancelable: true }))
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Research availability' })).toHaveFocus()
-    await open()
-    view.rerender(<MemoryRouter><ContextAcquisitionView {...props} active={false} /></MemoryRouter>)
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    view.rerender(<MemoryRouter><ContextAcquisitionView {...props} active /></MemoryRouter>)
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    await open()
-    view.rerender(<MemoryRouter><ContextAcquisitionView {...props} contextKey="scope-2" /></MemoryRouter>)
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    await open()
-    act(() => clearTokens())
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  it('supplies staged Context edits only after Apply and preserves separate report controls', async () => {
+    const user = userEvent.setup()
+    render(<MemoryRouter><ContextAcquisitionView {...base()} /></MemoryRouter>)
+    await user.click(screen.getByRole('button', { name: 'Edit evidence gathering brief' }))
+    await user.clear(screen.getByLabelText('Company name')); await user.type(screen.getByLabelText('Company name'), 'Updated unit company')
+    expect(calls.direct.mock.calls.at(-1)[0].disabled).toBe(true)
+    await user.click(screen.getByRole('button', { name: 'Apply brief' }))
+    expect(calls.direct.mock.calls.at(-1)[0]).toMatchObject({ disabled: false, brief: { companyName: 'Updated unit company' } })
+    await user.selectOptions(screen.getByLabelText('Document handling'), 'research')
+    expect(calls.direct.mock.calls.at(-1)[0].disabled).toBe(true)
+    expect(calls.execute).not.toHaveBeenCalled(); expect(calls.update).not.toHaveBeenCalled()
+  })
+  it('rebases a matching server-saved direct research brief without another acquisition', async () => {
+    const props = base(), view = render(<MemoryRouter><ContextAcquisitionView {...props} /></MemoryRouter>)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit evidence gathering brief' }))
+    fireEvent.change(screen.getByLabelText('Additional notes or instructions (optional)'), { target: { value: 'Current unit research instructions' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply brief' }))
+    const nextStamp = '2026-11-27T13:00:00.000Z'
+    view.rerender(<MemoryRouter><ContextAcquisitionView {...props} discovery={{ ...props.discovery, inputValues: { ...inputValues, notes: 'Current unit research instructions' } }}
+      renderer={{ ...props.renderer, runtimeInstance: { ...props.renderer.runtimeInstance, updatedAt: nextStamp } }} /></MemoryRouter>)
+    await waitFor(() => expect(screen.queryByText('Brief edits are staged locally. Acquisition has not been submitted.')).not.toBeInTheDocument())
+    expect(screen.queryByText(/The revision changed\. Discard/)).not.toBeInTheDocument()
+    expect(calls.direct.mock.calls.at(-1)[0].disabled).toBe(false)
+    expect(calls.execute).not.toHaveBeenCalled(); expect(calls.update).not.toHaveBeenCalled()
+  })
+  it.each(['different draft', 'profile', 'document', 'report declaration', 'website entry', 'editor', 'loading', 'uncertain intake'])('does not rebase across protected %s work', async kind => {
+    const props = base(), view = render(<MemoryRouter><ContextAcquisitionView {...props} /></MemoryRouter>)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit evidence gathering brief' }))
+    fireEvent.change(screen.getByLabelText('Additional notes or instructions (optional)'), { target: { value: 'Current unit research instructions' } })
+    if (kind === 'profile') fireEvent.change(screen.getByLabelText('Evidence gathering level'), { target: { value: 'ENHANCED' } })
+    if (kind !== 'editor') fireEvent.click(screen.getByRole('button', { name: 'Apply brief' }))
+    if (kind === 'document') {
+      await userEvent.upload(screen.getByLabelText(/Select documents/), new File(['unit-only bytes'], 'unit-pending.txt'))
+      await screen.findByText(/unit-pending.txt.*Staged locally/)
+    }
+    if (kind === 'report declaration') {
+      fireEvent.change(screen.getByLabelText('Document handling'), { target: { value: 'research' } })
+      fireEvent.change(screen.getByLabelText(/Permission or ownership reference/), { target: { value: 'Unit pending permission reference' } })
+    }
+    if (kind === 'website entry') fireEvent.change(screen.getByRole('textbox', { name: 'Website address' }), { target: { value: 'https://unsubmitted.unit.example/' } })
+    if (kind === 'uncertain intake') {
+      calls.update.mockReturnValue({ unwrap: async () => { throw new Error('Unit uncertain intake') } })
+      fireEvent.click(screen.getByRole('button', { name: 'Acquire new evidence' }))
+      await screen.findByText(/Execution outcome is unconfirmed/)
+    }
+    const nextStamp = '2026-11-27T13:00:00.000Z'
+    view.rerender(<MemoryRouter><ContextAcquisitionView {...props} loading={kind === 'loading'}
+      discovery={{ ...props.discovery, inputValues: { ...inputValues, notes: kind === 'different draft' ? 'Other saved instructions' : 'Current unit research instructions' } }}
+      renderer={{ ...props.renderer, runtimeInstance: { ...props.renderer.runtimeInstance, updatedAt: nextStamp } }} /></MemoryRouter>)
+    expect(screen.getByRole('button', { name: kind === 'report declaration' ? 'Upload research report' : 'Acquire new evidence' })).toBeDisabled()
+    expect(screen.getByText(kind === 'report declaration' ? 'Report details are staged locally. No report has been uploaded.' : 'Brief edits are staged locally. Acquisition has not been submitted.')).toBeVisible()
+    if (kind === 'document') expect(screen.getByText(/unit-pending.txt.*Staged locally/)).toBeVisible()
+    if (kind === 'report declaration') expect(screen.getByLabelText(/Permission or ownership reference/)).toHaveValue('Unit pending permission reference')
+    if (kind === 'website entry') expect(screen.getByRole('textbox', { name: 'Website address' })).toHaveValue('https://unsubmitted.unit.example/')
+    if (kind === 'editor') expect(screen.getByLabelText('Additional notes or instructions (optional)')).toHaveValue('Current unit research instructions')
+    if (kind !== 'uncertain intake') expect(calls.update).not.toHaveBeenCalled()
     expect(calls.execute).not.toHaveBeenCalled()
-    expect(calls.update).not.toHaveBeenCalled()
   })
   it('keeps the default brief compact and preserves edits through disclosure without submitting acquisition', async () => {
     const user = userEvent.setup()
@@ -704,31 +723,6 @@ it('places the separate submission form outside the existing acquisition form', 
   expect(document.querySelectorAll('form form')).toHaveLength(0)
 })
 
-it.each(['departure', 'loading', 'authority', 'scope', 'brief', 'session'])('discards research preparation dialog on %s without resurrection or acquisition', async kind => {
-  const user = userEvent.setup(), props = base()
-  const view = render(<MemoryRouter><ContextAcquisitionView {...props} /></MemoryRouter>)
-  await user.click(screen.getByRole('checkbox', { name: 'Research public information' }))
-  await user.click(screen.getByRole('button', { name: 'Configure research' }))
-  expect(screen.getByRole('button', { name: 'Start research' })).toBeDisabled()
-  const changed = { ...props }
-  if (kind === 'departure') changed.active = false
-  if (kind === 'loading') changed.loading = true
-  if (kind === 'authority') changed.authority = { canAcquire: false }
-  if (kind === 'scope') changed.contextKey = 'other-scope'
-  if (kind === 'brief') {
-    const updatedAt = '2026-10-04T11:00:00.000Z'
-    changed.renderer = { ...props.renderer, runtimeInstance: { updatedAt } }
-    changed.authority = { canAcquire: true, runtimeUpdatedAt: updatedAt }
-    changed.discovery = { ...props.discovery, inputValues: { ...inputValues, companyName: 'Changed brief' } }
-  }
-  if (kind === 'session') act(() => clearTokens())
-  else view.rerender(<MemoryRouter><ContextAcquisitionView {...changed} /></MemoryRouter>)
-  expect(screen.queryByRole('dialog', { name: 'Configure research' })).not.toBeInTheDocument()
-  view.rerender(<MemoryRouter><ContextAcquisitionView {...props} /></MemoryRouter>)
-  expect(screen.queryByRole('dialog', { name: 'Configure research' })).not.toBeInTheDocument()
-  expect(calls.execute).not.toHaveBeenCalled(); expect(calls.update).not.toHaveBeenCalled()
-})
-
 const configurationFixture = (saved = false) => {
  const scope = { customerId: 'customer-1', tenantId: 'tenant-1', runtimeInstanceId: '123456789012345678901234', runtimeInstanceKey: 'revision-1' }
  const context = { companyName: 'Saved fixture', marketRegion: 'Test market', targetOffer: 'Synthetic service', notes: '' }
@@ -738,575 +732,8 @@ const configurationFixture = (saved = false) => {
  purpose: 'Company: Saved fixture\nMarket / region: Test market\nProduct or service: Synthetic service', savedAt: stamp, savedBy: '123456789012345678901234', configurationHash: 'sha256:' + 'a'.repeat(64), saveAuditId: '123456789012345678901235',
  settings: { startingUrls: ['https://fixture.example'], legalEntity: '', countryCode: '', entityIdentifier: '', entityConfirmed: false, ukSubsidiary: false, sources: ['WEBSITE'], instructions: 'Retain qualification.' } } : null } }
 }
-describe('server-saved research configuration', () => {
- const openConfiguration = async () => { await userEvent.click(screen.getByRole('checkbox', { name: 'Research public information' })); await userEvent.click(screen.getByRole('button', { name: 'Configure research' })) }
- it('saves explicit intent, verifies scoped read-back and restores after remount without acquisition', async () => {
-   const response = configurationFixture(true)
-   calls.configRead = { currentData: configurationFixture(), refetch: calls.configRefetch }
-   calls.saveConfig.mockReturnValue({ unwrap: () => Promise.resolve(response) })
-   calls.configRefetch.mockImplementation(() => { calls.configRead = { currentData: response, refetch: calls.configRefetch }; return { unwrap: () => Promise.resolve(response) } })
-   const props = base(), view = render(<MemoryRouter><ContextAcquisitionView {...props} /></MemoryRouter>)
-   await openConfiguration(); await userEvent.click(screen.getByRole('button', { name: 'Save research configuration' }))
-   await waitFor(() => expect(calls.configRefetch).toHaveBeenCalledTimes(1))
-   expect(calls.saveConfig.mock.calls[0][0]).toMatchObject({ runtimeInstanceId: 'revision-1', customerId: 'customer-1', tenantId: 'tenant-1', body: { expectedStateVersion: 'rsv2:basis', expectedUpdatedAt: stamp, expectedConfigurationVersion: null, context: { companyName: 'Controlled fixture' } } })
-   view.unmount()
-   render(<MemoryRouter><ContextAcquisitionView {...props} discovery={{ inputValues: {}, acquisitionProfile: 'STANDARD' }} /></MemoryRouter>)
-   expect(screen.getByText(/Saved research configuration ·/)).toBeVisible()
-   await userEvent.click(screen.getByRole('button', { name: 'Configure research' }))
-   expect(screen.getByText('Saved fixture', { exact: true })).toBeVisible()
-   expect(screen.getByLabelText('Optional narrowing instructions')).toHaveValue('Retain qualification.')
-   expect(screen.getByRole('button', { name: 'Start research' })).toBeDisabled()
-   expect(calls.update).not.toHaveBeenCalled(); expect(calls.execute).not.toHaveBeenCalled()
- })
- it.each(['save failure', 'read-back mismatch', 'late session'])('does not claim saved settings after %s', async kind => {
-   const response = configurationFixture(true); let finish
-   calls.configRead = { currentData: configurationFixture(), refetch: calls.configRefetch }
-   calls.configRefetch.mockReturnValue({ unwrap: () => Promise.resolve(configurationFixture()) })
-   calls.saveConfig.mockReturnValue({ unwrap: () => kind === 'save failure' ? Promise.reject({ data: { error: { message: 'Configuration changed; reload.' } } }) : kind === 'late session' ? new Promise(resolve => { finish = resolve }) : Promise.resolve(response) })
-   render(<MemoryRouter><ContextAcquisitionView {...base()} /></MemoryRouter>)
-   await openConfiguration(); await userEvent.click(screen.getByRole('button', { name: 'Save research configuration' }))
-   if (kind === 'late session') { act(() => clearTokens()); await act(async () => finish(response)); expect(calls.configRefetch).not.toHaveBeenCalled() }
-   else await screen.findByText(kind === 'save failure' ? /Configuration changed; reload/ : /read-back could not be verified/)
-   expect(screen.queryByText(/Saved research configuration ·/)).not.toBeInTheDocument()
-   expect(calls.update).not.toHaveBeenCalled(); expect(calls.execute).not.toHaveBeenCalled()
- })
-})
-
-it('keeps saving unavailable when the server configuration read fails', async () => {
- calls.configRead = { currentData: configurationFixture(), error: { status: 503 } }
- render(<MemoryRouter><ContextAcquisitionView {...base()} /></MemoryRouter>)
- expect(screen.getByText(/Saved configuration is unavailable/)).toBeVisible()
- await userEvent.click(screen.getByRole('checkbox', { name: 'Research public information' }))
- await userEvent.click(screen.getByRole('button', { name: 'Configure research' }))
- expect(screen.getByRole('button', { name: 'Save research configuration' })).toBeDisabled()
- expect(calls.saveConfig).not.toHaveBeenCalled()
-})
-
-const availabilityFixture = () => {
- const response = configurationFixture(true), data = response.data, record = data.configuration
- data.availability = { contractVersion: 'public-research-availability.v1', canStart: false, executionEnabled: false, reason: 'OPERATING_APPROVAL_NOT_RECORDED',
- configurationVersion: record.configurationVersion, configurationHash: record.configurationHash,
- categories: ['WEBSITE', 'SEARCH', 'REGISTRY', 'GITHUB', 'LINKEDIN', 'SOCIAL', 'NEWS', 'REVIEWS', 'INDUSTRY'].map(key => ({ key, selected: key === 'WEBSITE', status: key === 'WEBSITE' ? 'GATED' : 'NOT_SELECTED', reason: key === 'WEBSITE' ? 'OPERATING_APPROVAL_NOT_RECORDED' : 'SOURCE_NOT_SELECTED' })),
- requestMapping: { contractVersion: 'public-research-request-mapping.v1', configurationVersion: record.configurationVersion, configurationHash: record.configurationHash,
- saveAuditId: record.saveAuditId, scope: data.scope, basis: data.basis, contextSource: record.contextSource, inputs: record.context, purpose: record.purpose,
- acquisitionProfile: record.coverage, settings: record.settings } }
- return response
-}
-describe('server-owned research availability', () => {
- it('shows the server-bound saved request without dispatching or claiming configuration cannot be saved', async () => {
-  calls.configRead = { currentData: availabilityFixture() }
-  render(<MemoryRouter><ContextAcquisitionView {...base()} /></MemoryRouter>)
-  await userEvent.click(screen.getByRole('button', { name: 'Research availability' }))
-  expect(within(screen.getByRole('dialog')).getByText('Provider/registry operating approval is not recorded. No retrieval will run.')).toBeVisible()
-  expect(screen.queryByText(/Research settings cannot be saved/)).not.toBeInTheDocument()
-  await userEvent.click(screen.getByRole('button', { name: 'Back to Context' }))
-  await userEvent.click(screen.getByRole('button', { name: 'Configure research' }))
-  expect(screen.getByText(/Saved request mapped · Standard coverage · 1 selected categories/)).toBeVisible()
-  expect(screen.getByRole('button', { name: 'Start research' })).toBeDisabled()
-  expect(calls.execute).not.toHaveBeenCalled(); expect(calls.update).not.toHaveBeenCalled(); expect(calls.saveConfig).not.toHaveBeenCalled()
- })
- it.each(['brief edit', 'fetching', 'failed read', 'root stamp'])('withholds authoritative availability after %s', async kind => {
-  const props = base(); calls.configRead = { currentData: availabilityFixture() }
-  const view = render(<MemoryRouter><ContextAcquisitionView {...props} /></MemoryRouter>)
-  if (kind === 'brief edit') {
-   await userEvent.click(screen.getByRole('button', { name: 'Edit evidence gathering brief' }))
-   await userEvent.type(screen.getByLabelText('Company name'), ' changed')
-   await userEvent.click(screen.getByRole('button', { name: 'Apply brief' }))
-  } else {
-   if (kind === 'fetching') calls.configRead.isFetching = true
-   if (kind === 'failed read') calls.configRead.error = { status: 503 }
-   if (kind === 'root stamp') props.renderer = { runtimeInstance: { stateVersion: 'rsv2:basis', updatedAt: '2026-11-12T13:00:00Z' } }
-   view.rerender(<MemoryRouter><ContextAcquisitionView {...props} /></MemoryRouter>)
-  }
-  await userEvent.click(screen.getByRole('button', { name: 'Research availability' }))
-  expect(screen.queryByText('Provider/registry operating approval is not recorded. No retrieval will run.')).not.toBeInTheDocument()
-  expect(screen.queryByText(/Saved request mapped/)).not.toBeInTheDocument()
-  expect(calls.execute).not.toHaveBeenCalled(); expect(calls.saveConfig).not.toHaveBeenCalled()
- })
- it.each(['binding', 'basis', 'source identity', 'duplicate category', 'execution flag', 'mapping contents'])('rejects invalid %s while preserving readable settings', kind => {
-  const data = availabilityFixture().data
-  expect(readResearchAvailability(data)).not.toBeNull()
-  if (kind === 'binding') data.availability.configurationHash = 'sha256:' + '0'.repeat(64)
-  if (kind === 'basis') data.availability.requestMapping.basis = { ...data.basis, stateVersion: 'foreign' }
-  if (kind === 'source identity') data.availability.categories[0].key = 'PRIVATE_WEB'
-  if (kind === 'duplicate category') data.availability.categories[1] = data.availability.categories[0]
-  if (kind === 'execution flag') data.availability.executionEnabled = true
-  if (kind === 'mapping contents') data.availability.requestMapping = { ...data.availability.requestMapping, inputs: { ...data.configuration.context, companyName: 'foreign' } }
-  expect(readResearchAvailability(data)).toBeNull()
-  expect(data.configuration.context.companyName).toBe('Saved fixture')
- })
-})
-
-const fixtureStartConfiguration = () => {
- const response = availabilityFixture(), data = response.data, record = data.configuration
- data.scope.customerId = "123456789012345678901231"; data.scope.tenantId = "123456789012345678901232"
- data.availability.fixtureStart = { contractVersion: 'controlled-fixture-start.v1', eligible: true, classification: 'CONTROLLED_SYNTHETIC_REPLAY', actorUserId: record.savedBy,
-  scope: data.scope, basis: data.basis, bindingId: 'fixture.1', bindingDigest: 'sha256:' + 'b'.repeat(64),
-  fixture: { fixtureId: 'fixture-html', fixtureVersion: 1, fixtureFileSha256: 'a'.repeat(64), htmlSha256: 'b'.repeat(64), sourceUrl: record.settings.startingUrls[0] },
-  selector: { configurationVersion: record.configurationVersion, configurationHash: record.configurationHash, basisStateVersion: data.basis.stateVersion } }
- return response
-}
-const researchRunFor = (requestKey, status = 'SUCCEEDED') => {
- const config = fixtureStartConfiguration().data, active = ['QUEUED', 'RUNNING'].includes(status)
- const binding = { contractVersion: 'controlled-replay-binding.v1', classification: 'CONTROLLED_SYNTHETIC_REPLAY', environment: 'DEVELOPMENT_TEST',
-  bindingId: 'fixture.1', bindingVersion: 1, scope: { customerId: config.scope.customerId, tenantId: config.scope.tenantId, runtimeInstanceId: config.scope.runtimeInstanceId },
-  actorUserId: config.configuration.savedBy, revisionId: config.scope.runtimeInstanceKey, basisStateVersion: config.basis.stateVersion, fixture: config.availability.fixtureStart.fixture }
- return { contractVersion: 'controlled-acquisition-run.v1', runId: '12345678-1234-4123-8123-123456789abb', executionAttemptId: '12345678-1234-4123-8123-123456789acd', requestKey, scope: config.scope,
-  actorUserId: binding.actorUserId, actionKey: 'BUILD_EVIDENCE_PACK', basisStateVersion: config.basis.stateVersion, basisUpdatedAt: config.basis.updatedAt,
-  researchConfiguration: config.configuration, status, currency: active ? 'ACTIVE' : 'CURRENT_OUTPUT',
-  controlledReplayProvenance: { binding, provenance: { contractVersion: 'controlled-replay-provenance.v1', classification: binding.classification,
-   operation: 'CONTROLLED_HTML_REPLAY_CAPTURE', adapter: 'controlled-html-replay-v1', bindingId: binding.bindingId, bindingVersion: 1,
-   bindingDigest: 'sha256:' + 'b'.repeat(64), ...binding.fixture } },
-  ...(active ? { recovery: 'Recorded active Run. Refresh its exact receipt.' } : { canonicalSaved: true, outputStateVersion: 'rsv2:recorded',
-   outcomes: [{ kind: 'CONTROLLED', inputIndex: 0, status: 'SUCCEEDED', sourceId: 'fixture_original', evidenceObjectCount: 4 }],
-   audit: { admissionId: 'a', startId: 'b', terminalId: 'c', saveId: 's' } }) }
-}
-const researchPage = (key, rows) => ({ data: { contractVersion: 'acquisition-run.v1', requestedRequestKey: key,
- scope: fixtureStartConfiguration().data.scope, items: rows, hasMore: false } })
-const ResearchLocation = () => <p data-testid="research-location">{useLocation().search}</p>
-const researchView = (props, route) => <MemoryRouter initialEntries={[route]}><ContextAcquisitionView {...props} /><ResearchLocation /></MemoryRouter>
-const researchProps = () => { const props = base(); props.customerId = "123456789012345678901231"; props.tenantId = "123456789012345678901232"; props.renderer.actions = [{ actionKey: 'BUILD_EVIDENCE_PACK', enabled: true }]; return props }
-describe('explicit provider-free Start and recorded progress', () => {
- it.each(['Start research', 'Save research configuration'].flatMap(action =>
-  ['authority', 'locked', 'loading', 'configuration', 'departure and return', 'session', 'unmount'].map(departure => [action, departure])))(
-  'never dispatches retained %s after %s', async (action, departure) => {
-   calls.configRead = { currentData: fixtureStartConfiguration() }
-   const props = researchProps(), route = '/app/intelligence?view=context'
-   const view = render(researchView(props, route))
-   await userEvent.click(screen.getByRole('button', { name: 'Configure research' }))
-   const button = screen.getByRole('button', { name: action })
-   expect(button).toBeEnabled()
-   const retained = button[Object.keys(button).find(key => key.startsWith('__reactProps'))].onClick
-   if (departure === 'unmount') view.unmount()
-   else if (departure === 'session') act(() => clearTokens())
-   else {
-    if (departure === 'configuration') calls.configRead = { currentData: fixtureStartConfiguration() }
-    view.rerender(researchView({ ...props, ...(departure === 'authority' ? {authority: {canAcquire: false}}
-     : departure === 'locked' ? {locked: true} : departure === 'loading' ? {loading: true}
-     : departure === 'departure and return' ? {active: false} : {}) }, route))
-   }
-   act(() => retained())
-   expect(calls.execute).not.toHaveBeenCalled(); expect(calls.saveConfig).not.toHaveBeenCalled()
-   if (!['session', 'unmount'].includes(departure)) {
-    view.rerender(researchView(props, route))
-    act(() => retained())
-    expect(calls.execute).not.toHaveBeenCalled(); expect(calls.saveConfig).not.toHaveBeenCalled()
-   }
-  })
- it('prepares a failed fixture locally and only an explicit Start submits its new predecessor-linked request', async () => {
-  const key = '12345678-1234-4123-8123-123456789aba', row = researchRunFor(key)
-  row.status = 'FAILED'; row.canonicalSaved = false; row.currency = 'HISTORICAL_OUTPUT'; delete row.outputStateVersion; delete row.audit.saveId
-  row.outcomes = [{ kind: 'CONTROLLED', inputIndex: 0, status: 'FAILED', evidenceObjectCount: 0 }]
-  calls.configRead = { currentData: fixtureStartConfiguration() }
-  render(researchView(researchProps(), '/app/intelligence?view=context&researchRequestKey=' + key + '&acquisitionRunId=' + row.runId))
-  const history = calls.history.mock.calls.at(-1)[0]
-  expect(history.canRetryResearch(row)).toBe(true)
-  act(() => history.onRetry(row))
-  expect(calls.execute).not.toHaveBeenCalled(); expect(screen.getByTestId('research-location')).toHaveTextContent(key)
-  expect(screen.getByText(/Explicit fixture retry prepared for Run/)).toBeVisible()
-  await userEvent.click(screen.getByRole('button', { name: 'Configure research' })); await userEvent.click(screen.getByRole('button', { name: 'Start research' }))
-  const payload = calls.execute.mock.calls[0][0].body
-  expect(payload.requestKey).not.toBe(key)
-  expect(payload).toMatchObject({ predecessorRunId: row.runId, predecessorExecutionAttemptId: row.executionAttemptId })
-  expect(calls.execute).toHaveBeenCalledOnce()
- })
- it.each(['saved', 'active', 'cancelled', 'wrong actor', 'stale snapshot'])('does not prepare a %s controlled retry', kind => {
-  const key = '12345678-1234-4123-8123-123456789aba', row = researchRunFor(key)
-  row.status = 'FAILED'; row.canonicalSaved = false; row.currency = 'HISTORICAL_OUTPUT'; delete row.outputStateVersion; delete row.audit.saveId
-  row.outcomes = [{ kind: 'CONTROLLED', inputIndex: 0, status: 'FAILED', evidenceObjectCount: 0 }]
-  if (kind === 'saved') row.canonicalSaved = true
-  if (kind === 'active') row.status = 'RUNNING'
-  if (kind === 'cancelled') row.status = 'CANCELLED'
-  if (kind === 'wrong actor') row.actorUserId = 'a'.repeat(24)
-  if (kind === 'stale snapshot') row.researchConfiguration = { ...row.researchConfiguration, configurationHash: 'sha256:' + 'f'.repeat(64) }
-  calls.configRead = { currentData: fixtureStartConfiguration() }
-  render(researchView(researchProps(), '/app/intelligence?view=context&researchRequestKey=' + key))
-  expect(calls.history.mock.calls.at(-1)[0].canRetryResearch(row)).toBe(false); expect(calls.execute).not.toHaveBeenCalled()
- })
- it.each(['reload', 'configuration read failed', 'session replaced'])('invalidates prepared retry after %s without redispatch', kind => {
-  const key = '12345678-1234-4123-8123-123456789aba', row = researchRunFor(key)
-  row.status = 'FAILED'; row.canonicalSaved = false; row.currency = 'HISTORICAL_OUTPUT'; delete row.outputStateVersion; delete row.audit.saveId
-  row.outcomes = [{ kind: 'CONTROLLED', inputIndex: 0, status: 'FAILED', evidenceObjectCount: 0 }]
-  calls.configRead = { currentData: fixtureStartConfiguration() }
-  const props = researchProps(), route = '/app/intelligence?view=context&researchRequestKey=' + key
-  const view = render(researchView(props, route))
-  act(() => calls.history.mock.calls.at(-1)[0].onRetry(row))
-  expect(screen.getByText(/Explicit fixture retry prepared for Run/)).toBeVisible()
-  if (kind === 'session replaced') act(() => clearTokens())
-  else if (kind === 'reload') { view.unmount(); render(researchView(props, route)) }
-  else { calls.configRead = { error: { status: 503 } }; view.rerender(researchView(props, route)); calls.configRead = { currentData: fixtureStartConfiguration() }; view.rerender(researchView(props, route)) }
-  expect(screen.queryByText(/Explicit fixture retry prepared for Run/)).not.toBeInTheDocument(); expect(calls.execute).not.toHaveBeenCalled()
- })
- it('allocates one request only on Start and routes its verified receipt to existing history', async () => {
-  calls.configRead = { currentData: fixtureStartConfiguration() }; let finish
-  calls.execute.mockImplementation(args => ({ unwrap: () => new Promise(resolve => { finish = () => resolve({ data: { acquisitionRun: researchRunFor(args.body.requestKey) } }) }) }))
-  render(researchView(researchProps(), '/app/intelligence?view=context'))
-  expect(calls.execute).not.toHaveBeenCalled()
-  await userEvent.click(screen.getByRole('button', { name: 'Configure research' }))
-  expect(screen.getByRole('button', { name: 'Start research' })).toBeEnabled()
-  await userEvent.click(screen.getByRole('button', { name: 'Start research' }))
-  expect(calls.execute).toHaveBeenCalledOnce()
-  const operation = calls.execute.mock.calls[0][0], key = operation.body.requestKey
-  expect(operation).toMatchObject({ actionKey: 'BUILD_EVIDENCE_PACK', runtimeInstanceId: 'revision-1', body: {
-   expectedUpdatedAt: stamp, acquisitionProfile: 'STANDARD', controlledReplay: { bindingId: 'fixture.1' }, researchConfiguration: fixtureStartConfiguration().data.availability.fixtureStart.selector } })
-  expect(operation.body).not.toHaveProperty('inputs'); expect(operation.body).not.toHaveProperty('documentSources')
-  expect(screen.getByTestId('research-location')).toHaveTextContent('researchRequestKey=' + key)
-  expect(screen.getByText(/this is not recorded progress/)).toBeVisible()
-  await act(async () => finish())
-  expect(screen.getByTestId('research-location')).toHaveTextContent('acquisitionRunId=12345678-1234-4123-8123-123456789abb')
-  expect(calls.saveConfig).not.toHaveBeenCalled(); expect(calls.execute).toHaveBeenCalledOnce()
- })
- it.each(['QUEUED', 'RUNNING', 'SUCCEEDED'])('reload reads exact persisted %s progress without a POST', status => {
-  const key = '12345678-1234-4123-8123-123456789aba', row = researchRunFor(key, status)
-  calls.configRead = { currentData: fixtureStartConfiguration() }; calls.lookupRead = { currentData: researchPage(key, [row]), refetch: calls.lookupRefetch }
-  render(researchView(researchProps(), '/app/intelligence?view=context&researchRequestKey=' + key))
-  expect(screen.getByText('Recorded request preview: ' + status + '. Verify its exact Run receipt below.')).toBeVisible()
-  expect(screen.queryByText(/No research run has started/i)).not.toBeInTheDocument()
-  expect(screen.getByText(/Saving settings does not start a research run/)).toBeVisible()
-  expect(calls.history).toHaveBeenLastCalledWith(expect.objectContaining({ requestedRunId: row.runId, active: true }))
-  expect(calls.lookupArgs).toHaveBeenLastCalledWith(expect.objectContaining({ requestKey: key, runtimeInstanceId: 'revision-1' }), { skip: false })
-  expect(calls.execute).not.toHaveBeenCalled()
- })
- it.each(['missing', 'failed', 'other request', 'other scope'])('keeps %s request outcomes unknown and never redispatches', async kind => {
-  const key = '12345678-1234-4123-8123-123456789aba', row = researchRunFor(key, 'RUNNING')
-  calls.configRead = { currentData: fixtureStartConfiguration() }
-  calls.lookupRead = { currentData: researchPage(key, kind === 'missing' ? [] : [row]), refetch: calls.lookupRefetch }
-  if (kind === 'failed') calls.lookupRead.error = { status: 503 }
-  if (kind === 'other request') calls.lookupRead.currentData.data.requestedRequestKey = '12345678-1234-4123-8123-123456789acc'
-  if (kind === 'other scope') calls.lookupRead.currentData.data.scope = { ...row.scope, tenantId: 'foreign' }
-  render(researchView(researchProps(), '/app/intelligence?view=context&researchRequestKey=' + key))
-  expect(screen.queryByText(/Recorded request preview/)).not.toBeInTheDocument()
-  expect(calls.history).toHaveBeenLastCalledWith(expect.objectContaining({ requestedRunId: undefined }))
-  await userEvent.click(screen.getByRole('button', { name: 'Refresh original research request' }))
-  expect(calls.lookupRefetch).toHaveBeenCalledOnce(); expect(calls.execute).not.toHaveBeenCalled()
- })
- it('retains an uncertain original request across reload without another Start', async () => {
-  calls.configRead = { currentData: fixtureStartConfiguration() }
-  calls.execute.mockReturnValue({ unwrap: () => Promise.reject(new Error('Unknown transport result')) })
-  const props = researchProps(), view = render(researchView(props, '/app/intelligence?view=context'))
-  await userEvent.click(screen.getByRole('button', { name: 'Configure research' })); await userEvent.click(screen.getByRole('button', { name: 'Start research' }))
-  await screen.findByText(/Start outcome could not be verified/)
-  const route = '/app/intelligence' + screen.getByTestId('research-location').textContent
-  view.unmount(); render(researchView(props, route))
-  expect(calls.execute).toHaveBeenCalledOnce(); expect(screen.getByRole('button', { name: 'Refresh original research request' })).toBeVisible()
- })
- it('does not reinterpret a late Start response after session replacement', async () => {
-  let finish; calls.configRead = { currentData: fixtureStartConfiguration() }
-  calls.execute.mockImplementation(args => ({ unwrap: () => new Promise(resolve => { finish = () => resolve({ data: { acquisitionRun: researchRunFor(args.body.requestKey) } }) }) }))
-  render(researchView(researchProps(), '/app/intelligence?view=context'))
-  await userEvent.click(screen.getByRole('button', { name: 'Configure research' })); await userEvent.click(screen.getByRole('button', { name: 'Start research' }))
-  act(() => clearTokens()); await act(async () => finish())
-  expect(screen.getByTestId('research-location').textContent).not.toContain('acquisitionRunId=')
- })
-})
-
-const searchStartConfiguration = () => {
- const response = fixtureStartConfiguration(), data = response.data, record = data.configuration
- record.settings.sources = ['SEARCH']; record.settings.startingUrls = ['https://www.trilogywebsolutions.co.uk/clients/']
- data.availability.categories = data.availability.categories.map(item => ({ ...item, selected: item.key === 'SEARCH',
-  status: item.key === 'SEARCH' ? 'GATED' : 'NOT_SELECTED', reason: item.key === 'SEARCH' ? 'OPERATING_APPROVAL_NOT_RECORDED' : 'SOURCE_NOT_SELECTED' }))
- data.availability.fixtureStart = { contractVersion: 'provider-free-search-start.v1', eligible: true,
-  classification: 'LOCAL_SYNTHETIC_RECEIPT_ONLY', provider: 'TAVILY_SEARCH', actorUserId: record.savedBy,
-  scope: data.scope, basis: data.basis, selector: { configurationVersion: record.configurationVersion,
-   configurationHash: record.configurationHash, basisStateVersion: data.basis.stateVersion },
-  fixture: { fixtureId: 'trilogy-clients-search.v1', fixtureVersion: 1, fixtureFileSha256: 'd'.repeat(64),
-   targetUrl: record.settings.startingUrls[0], provider: 'TAVILY_SEARCH' }, receiptOnly: true, liveExecutionEnabled: false }
- return response
-}
-const searchRunFor = (key, status = 'SUCCEEDED') => {
- const value = researchRunFor(key), config = searchStartConfiguration().data.configuration, failed = status === 'FAILED'
- delete value.controlledReplayProvenance; delete value.outputStateVersion; delete value.audit.saveId
- value.contractVersion = 'provider-free-search-run.v1'; value.status = status; value.canonicalSaved = false
- value.currency = 'HISTORICAL_OUTPUT'; value.receiptRecorded = true; value.authority = 'VMF_UPDATE'; value.acquisitionProfile = 'STANDARD'
- value.researchConfiguration = { configurationVersion: config.configurationVersion, configurationHash: config.configurationHash, saveAuditId: config.saveAuditId }
- value.outcomes = [{ kind: 'SEARCH', inputIndex: 0, status: failed ? 'FAILED' : 'SUCCEEDED', evidenceObjectCount: 0 }]
- value.providerFreeSearch = { classification: 'LOCAL_SYNTHETIC_RECEIPT_ONLY', purpose: 'TAVILY_DISCOVERY_RECEIPT',
-  authorityRef: 'ss049-provider-free-search-receipt.2026-11-13.v1', provider: 'TAVILY_SEARCH',
-  recordHash: 'sha256:' + 'a'.repeat(64), rawResponseHash: 'sha256:' + 'b'.repeat(64),
-  descriptorHash: 'sha256:' + 'c'.repeat(64), mappedResponseHash: 'sha256:' + 'd'.repeat(64),
-  adaptationStatus: 'VALID', providerRequestId: failed ? null : 'synthetic-tavily-1',
-  transportOutcome: status === 'PARTIALLY_SUCCEEDED' ? 'PARTIAL' : 'COMPLETE', httpStatus: failed ? 429 : 200,
-  configuration: { configurationVersion: config.configurationVersion, configurationHash: config.configurationHash, basisStateVersion: value.basisStateVersion },
-  discoveryItemCount: failed ? 0 : 1, liveExecutionEnabled: false, evidenceObjectCount: 0 }
- return value
-}
-describe('provider-free Trilogy search Start connection', () => {
- it('builds only the approved fixture selector and dispatches once from explicit Start', async () => {
-  const config = searchStartConfiguration(); calls.configRead = { currentData: config }
-  calls.execute.mockImplementation(({body}) => ({ unwrap: async () => ({ data: { acquisitionRun: searchRunFor(body.requestKey) } }) }))
-  render(researchView(researchProps(), '/app/intelligence?view=context'))
-  expect(calls.execute).not.toHaveBeenCalled()
-  await userEvent.click(screen.getByRole('button', { name: 'Configure research' }))
-  expect(screen.getByText(/Start records only the registered provider-free search fixture receipt/)).toBeVisible()
-  await userEvent.click(screen.getByRole('button', { name: 'Start research' }))
-  await waitFor(() => expect(screen.getByTestId('research-location')).toHaveTextContent('acquisitionRunId='))
-  const body = calls.execute.mock.calls[0][0].body
-  expect(body).toEqual({ requestKey: expect.any(String), expectedUpdatedAt: stamp,
-   researchConfiguration: config.data.availability.fixtureStart.selector,
-   providerFreeSearch: { fixtureId: 'trilogy-clients-search.v1', fixtureVersion: 1, fixtureFileSha256: 'd'.repeat(64) } })
-  expect(body).not.toHaveProperty('fixture'); expect(body).not.toHaveProperty('responseText'); expect(body).not.toHaveProperty('controlledReplay')
-  expect(calls.execute).toHaveBeenCalledOnce(); expect(calls.update).not.toHaveBeenCalled(); expect(calls.saveConfig).not.toHaveBeenCalled()
- })
- it.each(['provider', 'URL', 'hash', 'scope', 'actor', 'selector', 'mixed', 'live', 'category'])(
-  'refuses a mismatched search capability: %s', kind => {
-   const data = searchStartConfiguration().data, descriptor = data.availability.fixtureStart
-   if (kind === 'provider') descriptor.provider = 'BRAVE_SEARCH'
-   if (kind === 'URL') descriptor.fixture.targetUrl = 'https://foreign.example/'
-   if (kind === 'hash') descriptor.fixture.fixtureFileSha256 = 'invalid'
-   if (kind === 'scope') descriptor.scope = { ...descriptor.scope, tenantId: 'f'.repeat(24) }
-   if (kind === 'actor') descriptor.actorUserId = 'f'.repeat(24)
-   if (kind === 'selector') descriptor.selector.configurationHash = 'sha256:' + 'f'.repeat(64)
-   if (kind === 'mixed') descriptor.bindingId = 'controlled.1'
-   if (kind === 'live') descriptor.liveExecutionEnabled = true
-   if (kind === 'category') data.configuration.settings.sources = ['WEBSITE', 'SEARCH']
-   expect(readFixtureStart(data)).toBeNull()
-   expect(buildFixtureStartPayload(data, '12345678-1234-4123-8123-123456789aba')).toBeNull()
-  })
- it.each(['SUCCEEDED', 'PARTIALLY_SUCCEEDED', 'FAILED'])('reload reads the saved %s receipt without submitting another request', status => {
-  const key = '12345678-1234-4123-8123-123456789aba', row = searchRunFor(key, status)
-  calls.configRead = { currentData: searchStartConfiguration() }; calls.lookupRead = { currentData: researchPage(key, [row]) }
-  render(researchView(researchProps(), '/app/intelligence?view=context&researchRequestKey=' + key))
-  expect(screen.getByText('Recorded request preview: ' + status + '. Verify its exact Run receipt below.')).toBeVisible()
-  expect(calls.history.mock.calls.at(-1)[0].requestedRunId).toBe(row.runId)
-  expect(calls.execute).not.toHaveBeenCalled()
- })
- it.each(['FAILED', 'PARTIALLY_SUCCEEDED'])('prepares %s retry locally then sends the exact predecessor pair only on Start', async status => {
-  const key = '12345678-1234-4123-8123-123456789aba', row = searchRunFor(key, status)
-  calls.configRead = { currentData: searchStartConfiguration() }
-  render(researchView(researchProps(), '/app/intelligence?view=context&researchRequestKey=' + key))
-  const history = calls.history.mock.calls.at(-1)[0]
-  expect(history.canRetryResearch(row)).toBe(true)
-  act(() => history.onRetry(row)); expect(calls.execute).not.toHaveBeenCalled()
-  await userEvent.click(screen.getByRole('button', { name: 'Configure research' }))
-  await userEvent.click(screen.getByRole('button', { name: 'Start research' }))
-  const body = calls.execute.mock.calls[0][0].body
-  expect(body).toMatchObject({ predecessorRunId: row.runId, predecessorExecutionAttemptId: row.executionAttemptId })
-  expect(body.requestKey).not.toBe(key); expect(body.providerFreeSearch.fixtureId).toBe('trilogy-clients-search.v1')
-  expect(calls.execute).toHaveBeenCalledOnce()
- })
- it.each(['authority', 'locked', 'loading', 'configuration', 'departure and return', 'session', 'unmount'])(
-  'refuses retained search Start after %s', async departure => {
-   calls.configRead = { currentData: searchStartConfiguration() }
-   const props = researchProps(), route = '/app/intelligence?view=context', view = render(researchView(props, route))
-   await userEvent.click(screen.getByRole('button', { name: 'Configure research' }))
-   const button = screen.getByRole('button', { name: 'Start research' })
-   expect(button).toBeEnabled()
-   const retained = button[Object.keys(button).find(key => key.startsWith('__reactProps'))].onClick
-   if (departure === 'unmount') view.unmount()
-   else if (departure === 'session') act(() => clearTokens())
-   else {
-    if (departure === 'configuration') calls.configRead = { currentData: searchStartConfiguration() }
-    view.rerender(researchView({ ...props, ...(departure === 'authority' ? { authority: { canAcquire: false } }
-     : departure === 'locked' ? { locked: true } : departure === 'loading' ? { loading: true }
-      : departure === 'departure and return' ? { active: false } : {}) }, route))
-   }
-   act(() => retained()); expect(calls.execute).not.toHaveBeenCalled()
-   if (!['unmount', 'session'].includes(departure)) { view.rerender(researchView(props, route)); act(() => retained()); expect(calls.execute).not.toHaveBeenCalled() }
-  })
- it('does not expose a late search response after the session changes or submit a retry', async () => {
-  let finish
-  calls.configRead = { currentData: searchStartConfiguration() }
-  calls.execute.mockImplementation(({body}) => ({ unwrap: () => new Promise(resolve => { finish = () => resolve({ data: { acquisitionRun: searchRunFor(body.requestKey) } }) }) }))
-  render(researchView(researchProps(), '/app/intelligence?view=context'))
-  await userEvent.click(screen.getByRole('button', { name: 'Configure research' })); await userEvent.click(screen.getByRole('button', { name: 'Start research' }))
-  act(() => clearTokens()); await act(async () => finish())
-  expect(screen.getByTestId('research-location')).not.toHaveTextContent('acquisitionRunId=')
-  expect(calls.execute).toHaveBeenCalledOnce()
- })
-})
-
-const publicStartConfiguration = (mode = 'OFFLINE') => {
- const response = fixtureStartConfiguration(), data = response.data, record = data.configuration
- Object.assign(record.settings, {sources: ['SEARCH', 'WEBSITE', 'REGISTRY'], startingUrls: ['https://controlled-context.example/case-study'],
-  legalEntity: 'Synthetic Child Limited', countryCode: 'GB', entityIdentifier: '00123456', entityConfirmed: true})
- data.availability.categories = data.availability.categories.map(item => ({...item, selected: record.settings.sources.includes(item.key),
-  status: record.settings.sources.includes(item.key) ? 'GATED' : 'NOT_SELECTED',
-  reason: record.settings.sources.includes(item.key) ? 'OPERATING_APPROVAL_NOT_RECORDED' : 'SOURCE_NOT_SELECTED'}))
- data.availability.researchStart = {contractVersion: 'public-research-start.v1', eligible: true, mode,
-  classification: mode === 'OFFLINE' ? 'CONTROLLED_PROVIDER_FREE_RESEARCH' : 'NATIVE_PUBLIC_RESEARCH', liveExecutionEnabled: mode === 'LIVE',
-  actorUserId: record.savedBy, scope: data.scope, basis: data.basis,
-  selector: {configurationVersion: record.configurationVersion, configurationHash: record.configurationHash, basisStateVersion: data.basis.stateVersion},
-  requestKey: mode === 'OFFLINE' ? null : '12345678-1234-4123-8123-123456789ac1',
-  ...(mode === 'OFFLINE' ? {fixture: {fixtureId: 'controlled-public-research.v1', fixtureVersion: 1, fixtureFileSha256: 'e'.repeat(64), controlledBindingId: 'local-public-research.1'}} : {})}
- return response
-}
-const publicRunFor = (key, status = 'SUCCEEDED', mode = 'OFFLINE') => {
- const value = searchRunFor(key), stamp = '2026-11-16T10:00:00.000Z'
- delete value.providerFreeSearch; delete value.receiptRecorded
- Object.assign(value, {contractVersion: 'public-research-run.v1', plannerVersion: 'public-research-planner.v1', status,
-  createdAt: stamp, startedAt: stamp, completedAt: stamp, canonicalSaved: true, outputStateVersion: 'rsv2:public-output', currency: 'CURRENT_OUTPUT',
-  cancellation: {eligible: false, executionAttemptId: value.executionAttemptId},
-  outcomes: ['SEARCH', 'REGISTRY', mode === 'OFFLINE' ? 'CONTROLLED' : 'WEBSITE'].map(kind => ({kind, inputIndex: 0, status: 'SUCCEEDED',
-   evidenceObjectCount: ['SEARCH', 'REGISTRY'].includes(kind) ? 0 : 1, ...(['SEARCH', 'REGISTRY'].includes(kind) ? {} : {sourceId: 'controlled_original'})})),
-  publicResearch: {mode, classification: mode === 'OFFLINE' ? 'CONTROLLED_PROVIDER_FREE_RESEARCH' : 'NATIVE_PUBLIC_RESEARCH', liveExecutionEnabled: mode === 'LIVE',
-   planHash: 'sha256:' + 'a'.repeat(64), policyHash: 'sha256:' + 'b'.repeat(64), receiptHash: 'sha256:' + 'c'.repeat(64), releaseId: key,
-   operationCount: 3, completedOperationCount: 3, bytesRead: 100, elapsedMsRecorded: 30, reservedCostMicros: 0, modelTokens: 0,
-   limits: {maxSearchRequests: 1, maxRegistryRequests: 1, maxPages: 1, maxPageBytes: 320000, maxJsonBytes: 16384, maxTotalBytes: 350000,
-    maxElapsedMs: 10000, maxRequestMs: 1000, maxCostMicros: 0, searchRequestCostMicros: 0, registryRequestCostMicros: 0, concurrency: 1, retries: 0, redirects: 0, modelTokens: 0},
-   categories: ['SEARCH', 'WEBSITE', 'REGISTRY'].map(category => ({key: category, status: 'SUCCEEDED', completedCount: 1, failedCount: 0, unknownCount: 0,
-    evidenceObjectCount: category === 'WEBSITE' ? 1 : 0})),
-   receipts: ['SEARCH', 'REGISTRY', 'WEBSITE'].map((category, ordinal) => ({ordinal, category, phase: 'RECORDED', inputIndex: 0,
-    requestHash: 'sha256:' + 'd'.repeat(64), responseTextHash: 'sha256:' + 'f'.repeat(64), httpStatus: 200, bytesRead: 10, elapsedMs: 10,
-    providerRequestId: null, sourceId: category === 'WEBSITE' ? 'controlled_original' : null, evidenceObjectCount: category === 'WEBSITE' ? 1 : 0})),
-   qualifications: ['Offline fixture material remains unverified.']}})
- value.audit.saveId = 'public-save'
- if (status !== 'SUCCEEDED') {
-  value.canonicalSaved = false; value.currency = 'HISTORICAL_OUTPUT'; delete value.outputStateVersion; delete value.audit.saveId
-  value.outcomes.forEach(item => {item.evidenceObjectCount = 0; delete item.sourceId})
-  value.publicResearch.categories.forEach(item => {item.evidenceObjectCount = 0; item.status = 'UNKNOWN'})
-  value.publicResearch.receipts.forEach(item => {item.evidenceObjectCount = 0; item.sourceId = null})
- }
- if (['QUEUED', 'RUNNING'].includes(status)) {
-  delete value.canonicalSaved; delete value.outcomes; delete value.audit; delete value.completedAt
-  if (status === 'QUEUED') delete value.startedAt
-  value.currency = 'ACTIVE'; value.cancellation.eligible = true
-  value.publicResearch.completedOperationCount = 0; value.publicResearch.receipts = []; value.publicResearch.operationCount = 0
-  value.publicResearch.categories.forEach(item => {item.status = 'PENDING'; item.completedCount = 0})
- }
- return value
-}
-describe('combined Public Research explicit Start and original request connection', () => {
- it('a malformed present category matrix withholds even an otherwise valid LIVE Start descriptor', async () => {
-  const config = publicStartConfiguration('LIVE')
-  expect(readFixtureStart(config.data)?.eligible).toBe(true)
-  config.data.availability.capabilityMatrix = {contractVersion: 'public-research-capability-matrix.v1', categories: [], canStart: true}
-  calls.configRead = {currentData: config}
-  expect(readResearchAvailability(config.data)).toBeNull()
-  expect(readFixtureStart(config.data)).toBeNull()
-  render(researchView(researchProps(), '/app/intelligence?view=context'))
-  await userEvent.click(screen.getByRole('button', {name: 'Configure research'}))
-  expect(screen.getByRole('button', {name: 'Start research'})).toBeDisabled()
-  expect(screen.queryByText('Available under the current operating release.')).not.toBeInTheDocument()
-  expect(calls.execute).not.toHaveBeenCalled()
- })
- it.each(['OFFLINE', 'LIVE'])('submits only the frozen %s selector with its correct request identity', async mode => {
-  const config = publicStartConfiguration(mode); calls.configRead = {currentData: config}
-  calls.execute.mockImplementation(({body}) => ({unwrap: async () => ({data: {acquisitionRun: publicRunFor(body.requestKey, 'SUCCEEDED', mode)}})}))
-  render(researchView(researchProps(), '/app/intelligence?view=context'))
-  await userEvent.click(screen.getByRole('button', {name: 'Configure research'}))
-  expect(calls.execute).not.toHaveBeenCalled()
-  await userEvent.click(screen.getByRole('button', {name: 'Start research'}))
-  await waitFor(() => expect(screen.getByTestId('research-location')).toHaveTextContent('acquisitionRunId='))
-  const body = calls.execute.mock.calls[0][0].body
-  expect(body).toEqual({researchConfiguration: config.data.availability.researchStart.selector, requestKey: mode === 'LIVE'
-   ? config.data.availability.researchStart.requestKey : expect.any(String), expectedUpdatedAt: stamp, acquisitionProfile: 'STANDARD',
-   publicResearch: mode === 'OFFLINE' ? {mode, fixture: {fixtureId: 'controlled-public-research.v1', fixtureVersion: 1, fixtureFileSha256: 'e'.repeat(64)}}
-    : {mode, releaseId: config.data.availability.researchStart.requestKey},
-   ...(mode === 'OFFLINE' ? {controlledReplay: {bindingId: 'local-public-research.1'}} : {})})
-  expect(body).not.toHaveProperty('responseText'); expect(body).not.toHaveProperty('settings'); expect(body).not.toHaveProperty('providerFreeSearch')
-  expect(calls.execute).toHaveBeenCalledOnce()
- })
- it('lets a present blocked LIVE capability suppress an otherwise eligible old fixture', async () => {
-  const config = fixtureStartConfiguration()
-  config.data.availability.researchStart = {contractVersion: 'public-research-start.v1', eligible: false, mode: 'LIVE', liveExecutionEnabled: false, reason: 'OPERATING_APPROVAL_NOT_RECORDED'}
-  calls.configRead = {currentData: config}
-  expect(readFixtureStart(config.data)).toBeNull()
-  render(researchView(researchProps(), '/app/intelligence?view=context'))
-  await userEvent.click(screen.getByRole('button', {name: 'Configure research'}))
-  expect(screen.getByRole('button', {name: 'Start research'})).toBeDisabled()
-  expect(calls.execute).not.toHaveBeenCalled()
- })
- it.each(['classification', 'live flag', 'actor', 'scope', 'basis', 'selector', 'fixture', 'binding', 'raw witness', 'request key', 'category'])(
-  'refuses mismatched combined capability %s', kind => {
-   const data = publicStartConfiguration().data, descriptor = data.availability.researchStart
-   if (kind === 'classification') descriptor.classification = 'NATIVE_PUBLIC_RESEARCH'
-   if (kind === 'live flag') descriptor.liveExecutionEnabled = true
-   if (kind === 'actor') descriptor.actorUserId = 'f'.repeat(24)
-   if (kind === 'scope') descriptor.scope = {...descriptor.scope, runtimeInstanceKey: 'other-revision'}
-   if (kind === 'basis') descriptor.basis = {...descriptor.basis, stateVersion: 'other-basis'}
-   if (kind === 'selector') descriptor.selector.configurationHash = 'sha256:' + 'f'.repeat(64)
-   if (kind === 'fixture') descriptor.fixture.fixtureId = 'unregistered-fixture'
-   if (kind === 'binding') descriptor.fixture.controlledBindingId = 'unknown-binding'
-   if (kind === 'raw witness') descriptor.responseText = 'UNTRUSTED_RAW_BODY'
-   if (kind === 'request key') descriptor.requestKey = '12345678-1234-4123-8123-123456789ac1'
-   if (kind === 'category') data.configuration.settings.sources.push('NEWS')
-   expect(readFixtureStart(data)).toBeNull()
-   expect(buildFixtureStartPayload(data, '12345678-1234-4123-8123-123456789aba')).toBeNull()
-  })
- it('never allocates a different key for an eligible LIVE release', () => {
-  const data = publicStartConfiguration('LIVE').data
-  expect(buildFixtureStartPayload(data, '12345678-1234-4123-8123-123456789aba')).toBeNull()
-  expect(buildFixtureStartPayload(data, data.availability.researchStart.requestKey).publicResearch.releaseId).toBe(data.availability.researchStart.requestKey)
- })
- it.each(['QUEUED', 'RUNNING', 'SUCCEEDED', 'PARTIALLY_SUCCEEDED', 'FAILED'])('reopens the original PUBLIC %s request using reads only', status => {
-  const key = '12345678-1234-4123-8123-123456789aba', row = publicRunFor(key, status)
-  calls.configRead = {currentData: publicStartConfiguration()}; calls.lookupRead = {currentData: researchPage(key, [row])}
-  render(researchView(researchProps(), '/app/intelligence?view=context&researchRequestKey=' + key))
-  expect(screen.getByText('Recorded request preview: ' + status + '. Verify its exact Run receipt below.')).toBeVisible()
-  expect(calls.history.mock.calls.at(-1)[0].requestedRunId).toBe(row.runId)
-  expect(calls.execute).not.toHaveBeenCalled()
- })
- it('prepares an offline failed predecessor without dispatch and links both identities on explicit new Start', async () => {
-  const key = '12345678-1234-4123-8123-123456789aba', row = publicRunFor(key, 'FAILED')
-  calls.configRead = {currentData: publicStartConfiguration()}
-  render(researchView(researchProps(), '/app/intelligence?view=context&researchRequestKey=' + key))
-  const history = calls.history.mock.calls.at(-1)[0]
-  expect(history.canRetryResearch(row)).toBe(true)
-  act(() => history.onRetry(row)); expect(calls.execute).not.toHaveBeenCalled()
-  await userEvent.click(screen.getByRole('button', {name: 'Configure research'})); await userEvent.click(screen.getByRole('button', {name: 'Start research'}))
-  const body = calls.execute.mock.calls[0][0].body
-  expect(body.requestKey).not.toBe(key)
-  expect(body).toMatchObject({predecessorRunId: row.runId, predecessorExecutionAttemptId: row.executionAttemptId, publicResearch: {mode: 'OFFLINE'}})
- })
- it('requires a separate eligible LIVE identity before preparing a native predecessor retry', () => {
-  const config = publicStartConfiguration('LIVE'), key = config.data.availability.researchStart.requestKey, row = publicRunFor(key, 'FAILED', 'LIVE')
-  calls.configRead = {currentData: config}
-  const view = render(researchView(researchProps(), '/app/intelligence?view=context&researchRequestKey=' + key))
-  expect(calls.history.mock.calls.at(-1)[0].canRetryResearch(row)).toBe(false)
-  config.data.availability.researchStart.requestKey = '12345678-1234-4123-8123-123456789ac2'
-  calls.configRead = {currentData: structuredClone(config)}
-  view.rerender(researchView(researchProps(), '/app/intelligence?view=context&researchRequestKey=' + key))
-  expect(calls.history.mock.calls.at(-1)[0].canRetryResearch(row)).toBe(true)
-  expect(calls.execute).not.toHaveBeenCalled()
- })
- it.each(['permission', 'configuration', 'departure', 'session'])('does not dispatch a retained PUBLIC Start after %s', async kind => {
-  calls.configRead = {currentData: publicStartConfiguration()}
-  const props = researchProps(), route = '/app/intelligence?view=context', view = render(researchView(props, route))
-  await userEvent.click(screen.getByRole('button', {name: 'Configure research'}))
-  const button = screen.getByRole('button', {name: 'Start research'}), retained = button[Object.keys(button).find(key => key.startsWith('__reactProps'))].onClick
-  if (kind === 'session') act(() => clearTokens())
-  else {
-   if (kind === 'configuration') calls.configRead = {currentData: publicStartConfiguration()}
-   view.rerender(researchView({...props, ...(kind === 'permission' ? {authority: {canAcquire: false}} : kind === 'departure' ? {active: false} : {})}, route))
-  }
-  act(() => retained()); expect(calls.execute).not.toHaveBeenCalled()
- })
-})
-
-it.each(['wrong actor', 'late session'])('does not select a PUBLIC Start response after %s', async kind => {
- let finish
- calls.configRead = {currentData: publicStartConfiguration()}
- calls.execute.mockImplementation(({body}) => ({unwrap: () => new Promise(resolve => { finish = () => {
-  const value = publicRunFor(body.requestKey)
-  if (kind === 'wrong actor') value.actorUserId = 'f'.repeat(24)
-  resolve({data: {acquisitionRun: value}})
- } })}))
- render(researchView(researchProps(), '/app/intelligence?view=context'))
- await userEvent.click(screen.getByRole('button', {name: 'Configure research'})); await userEvent.click(screen.getByRole('button', {name: 'Start research'}))
- if (kind === 'late session') act(() => clearTokens())
- await act(async () => finish())
- expect(screen.getByTestId('research-location')).not.toHaveTextContent('acquisitionRunId=')
- expect(calls.execute).toHaveBeenCalledOnce()
-})
-
-it.each(['OFFLINE', 'LIVE'])('describes PUBLIC %s availability and retry without mislabelling native work as a fixture', async mode => {
- const config = publicStartConfiguration(mode), key = mode === 'LIVE' ? '12345678-1234-4123-8123-123456789aba' : '12345678-1234-4123-8123-123456789ac0'
- calls.configRead = {currentData: config}
- render(researchView(researchProps(), '/app/intelligence?view=context&researchRequestKey=' + key))
- await userEvent.click(screen.getByRole('button', {name: 'Research availability'}))
- expect(screen.getByText(mode === 'LIVE' ? /A server-issued research release is available/ : /A verified offline Public Research fixture is available/)).toBeVisible()
- expect(screen.queryByText(/A verified provider-free fixture is available/)).not.toBeInTheDocument()
- expect(screen.queryByText('Provider/registry operating approval is not recorded. No retrieval will run.')).not.toBeInTheDocument()
- expect(screen.getByText(mode === 'LIVE' ? 'The current server-issued release controls this Public Research operation.' : 'Only the registered offline Public Research fixture is available. Live research remains unavailable.')).toBeVisible()
- await userEvent.click(screen.getByRole('button', {name: 'Back to Context'}))
- await userEvent.click(screen.getByRole('button', {name: 'Runs and processing history'}))
- const row = publicRunFor(key, 'FAILED', mode)
- act(() => calls.history.mock.calls.at(-1)[0].onRetry(row))
- expect(screen.getByText(/Explicit research retry prepared for Run/)).toBeVisible()
- expect(screen.queryByText(/Fixture retry prepared locally/)).not.toBeInTheDocument()
- expect(calls.execute).not.toHaveBeenCalled()
-})
-
+// Retired native release/fixture Start suites no longer describe the active Context path.
+// Their immutable receipt/configuration readers retain their own focused historical tests.
 describe('AM02 copy-only prompt and customer report controls', () => {
   const stageReport = async (user, name = 'unit-report.txt') => {
     await user.selectOptions(screen.getByLabelText('Document handling'), 'research')
@@ -1386,7 +813,7 @@ describe('AM02 copy-only prompt and customer report controls', () => {
     await user.click(screen.getByRole('button', { name: 'Copy prompt' }))
     await screen.findByText(/Prompt copied/)
     expect(await navigator.clipboard.readText()).toBe(prompt.value)
-    expect(calls.execute).not.toHaveBeenCalled(); expect(calls.update).not.toHaveBeenCalled(); expect(calls.saveConfig).not.toHaveBeenCalled()
+    expect(calls.execute).not.toHaveBeenCalled(); expect(calls.update).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Back to Context' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Preview research prompt' })).toHaveFocus())
   })

@@ -128,6 +128,21 @@ it('binds recorded capture and exact excerpt to the same current source without 
   expect(getRecordedEvidenceSupport(recordedItem, recordedSource, recordedVersion)).toEqual(recordedSupport)
   expect(recordedEvidenceLocation(recordedItem, recordedSource, recordedVersion)).toBe('Extracted-text UTF-16 span [3, 40)')
 })
+it.each(['DETERMINISTIC_EXTRACTOR_NORMALIZATION', 'MODEL_SELECTED_EXACT_SOURCE_PASSAGE'])('reads exact support with known origin %s without changing the pending decision', statementOrigin => {
+  const item = structuredClone(recordedItem)
+  item.reviewStatus = 'PENDING'
+  item.evidenceSupport.statementOrigin = statementOrigin
+  const before = structuredClone(item)
+  expect(getRecordedEvidenceSupport(item, recordedSource, recordedVersion)).toEqual(item.evidenceSupport)
+  expect(recordedEvidenceLocation(item, recordedSource, recordedVersion)).toBe('Extracted-text UTF-16 span [3, 40)')
+  expect(item).toEqual(before)
+})
+it('withholds an unknown model origin instead of accepting a generated summary as exact support', () => {
+  const item = structuredClone(recordedItem)
+  item.evidenceSupport.statementOrigin = 'MODEL_GENERATED_SUMMARY'
+  expect(getRecordedEvidenceSupport(item, recordedSource, recordedVersion)).toBeNull()
+  expect(recordedEvidenceLocation(item, recordedSource, recordedVersion)).toBe('Location not supplied')
+})
 it.each([
   source => { delete source.sourceCapture },
   source => { source.sourceCaptureAvailability = 'NOT_RECORDED' },
@@ -257,6 +272,35 @@ it('binds original read metadata to selected source, scope and current state',()
     expect(getRecordedNativeOriginal(source,{...scope,...patch})).toBeNull()
   for(const patch of [{observedStateVersion:'old'},{availability:'AVAILABLE_DEV_TEST_FIXTURE'},{auditId:null},{capturedText:'wrong'}])
     expect(getRecordedOriginalRead({data:{...data,...patch}},source,scope)).toBeNull()
+})
+const webResearchUnitRead = () => {
+  const args = nativeUnitRead(), ref = args.source.originalContentRef, capture = args.source.sourceCapture
+  delete ref.policy.nativeResearch
+  ref.policy.effectiveDate = '2026-11-19'
+  ref.policy.webResearch = { runId: capture.captureReceipt.runId, attemptId: capture.captureReceipt.attemptId,
+    captureAuditId: 'e'.repeat(24), capture, access: { observed: 'PUBLIC_ACCESS', licence: 'UNKNOWN', reference: null, attribution: null } }
+  return args
+}
+it.each(['UNKNOWN', 'OGL_3_0'])('reads a scoped direct web-research original with recorded %s licence', licence => {
+  const { source, scope, data } = webResearchUnitRead()
+  source.originalContentRef.policy.webResearch.access.licence = licence
+  expect(getRecordedNativeOriginal(source, scope)).toEqual(source.originalContentRef)
+  expect(getRecordedOriginalRead({ data }, source, scope)).toEqual(data)
+  data.capturedText = 'incorrect retained text length'
+  expect(getRecordedOriginalRead({ data }, source, scope)).toBeNull()
+})
+it.each(['run', 'null-owners', 'attempt', 'audit', 'capture', 'access', 'licence', 'attribution', 'mixed-policy'])('rejects malformed direct original %s metadata', kind => {
+  const { source, scope } = webResearchUnitRead(), policy = source.originalContentRef.policy, web = policy.webResearch
+  if (kind === 'run') web.runId = '33333333-3333-4333-8333-333333333333'
+  if (kind === 'null-owners') { web.runId = null; web.attemptId = null; web.capture.captureReceipt.runId = null; web.capture.captureReceipt.attemptId = null }
+  if (kind === 'attempt') web.attemptId = '33333333-3333-4333-8333-333333333333'
+  if (kind === 'audit') web.captureAuditId = null
+  if (kind === 'capture') web.capture = { ...web.capture, textLength: 1 }
+  if (kind === 'access') web.access.observed = 'AUTHENTICATED'
+  if (kind === 'licence') web.access.licence = 'PERMISSION_GRANTED'
+  if (kind === 'attribution') web.access.attribution = { untrusted: 'object' }
+  if (kind === 'mixed-policy') policy.nativeResearch = {}
+  expect(getRecordedNativeOriginal(source, scope)).toBeNull()
 })
 it('hides malformed or missing native references without inventing legacy originals',()=>{
   const {source,scope}=nativeUnitRead()

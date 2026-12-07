@@ -158,6 +158,15 @@ const appendRuntimeStateScope = (url, scope) => {
 }
 export const buildResearchConfigurationQuery = scope => appendRuntimeStateScope(
   `/runtime-instances/${encodeURIComponent(scope.runtimeInstanceId)}/research-configuration`, scope)
+export const buildWebResearchRunsQuery = ({ runtimeInstanceId, requestKey, ...scope }) => {
+  const url = appendRuntimeStateScope(`/runtime-instances/${encodeURIComponent(runtimeInstanceId)}/web-research-runs`, scope)
+  return requestKey ? `${url}${url.includes('?') ? '&' : '?'}requestKey=${encodeURIComponent(requestKey)}` : url
+}
+export const buildWebResearchRunQuery = ({ runtimeInstanceId, runId, ...scope }) => appendRuntimeStateScope(
+  `/runtime-instances/${encodeURIComponent(runtimeInstanceId)}/web-research-runs/${encodeURIComponent(runId)}`, scope)
+export const buildStartWebResearchRunQuery = ({ body, ...scope }) => ({
+  url: buildWebResearchRunsQuery(scope), method: 'POST', body,
+})
 export const buildAcquisitionRunsQuery = ({ runtimeInstanceId, customerId, tenantId, cursor, requestKey }) => {
   const params = new URLSearchParams()
   appendParam(params, 'customerId', customerId); appendParam(params, 'tenantId', tenantId)
@@ -167,9 +176,6 @@ export const buildAcquisitionRunsQuery = ({ runtimeInstanceId, customerId, tenan
 export const buildCancelAcquisitionRunQuery = ({ runtimeInstanceId, customerId, tenantId, runId, body }) => ({
   url: '/runtime-instances/' + encodeURIComponent(runtimeInstanceId) + '/acquisition-runs/' + encodeURIComponent(runId)
     + '/cancel?' + new URLSearchParams({ customerId, tenantId }), method: 'POST', body,
-})
-export const buildSaveResearchConfigurationQuery = ({ body, ...scope }) => ({
-  url: buildResearchConfigurationQuery(scope), method: 'PUT', body,
 })
 
 export const buildRuntimeStateBootstrapQuery = ({ runtimeInstanceId, customerId, tenantId }) => {
@@ -1161,6 +1167,21 @@ export const runtimeInstanceApi = baseApi.injectEndpoints({
       extraOptions: RUNTIME_HEAVY_READ_OPTIONS,
     }),
 
+    startWebResearchRun: build.mutation({
+      query: buildStartWebResearchRunQuery,
+      invalidatesTags: getMutateRuntimeStateInvalidationTags,
+      extraOptions: RUNTIME_HEAVY_READ_OPTIONS,
+    }),
+    getWebResearchRuns: build.query({
+      query: buildWebResearchRunsQuery,
+      providesTags: getRuntimeRendererTags,
+      extraOptions: RUNTIME_HEAVY_READ_OPTIONS,
+    }),
+    getWebResearchRun: build.query({
+      query: buildWebResearchRunQuery,
+      providesTags: getRuntimeRendererTags,
+      extraOptions: RUNTIME_HEAVY_READ_OPTIONS,
+    }),
     getAcquisitionRuns: build.query({
       query: buildAcquisitionRunsQuery,
       providesTags: getRuntimeRendererTags,
@@ -1168,12 +1189,6 @@ export const runtimeInstanceApi = baseApi.injectEndpoints({
     }),
     getResearchConfiguration: build.query({
       query: buildResearchConfigurationQuery,
-      extraOptions: RUNTIME_HEAVY_READ_OPTIONS,
-    }),
-    saveResearchConfiguration: build.mutation({
-      query: buildSaveResearchConfigurationQuery,
-      // Save never invalidates evidence or dispatches a Run. Read back this
-      // exact settings scope explicitly before showing a saved result.
       extraOptions: RUNTIME_HEAVY_READ_OPTIONS,
     }),
     cancelAcquisitionRun: build.mutation({ query: buildCancelAcquisitionRunQuery, extraOptions: RUNTIME_HEAVY_READ_OPTIONS }),
@@ -1265,9 +1280,11 @@ export const runtimeInstanceApi = baseApi.injectEndpoints({
 })
 
 export const {
+  useStartWebResearchRunMutation,
+  useGetWebResearchRunsQuery,
+  useGetWebResearchRunQuery,
   useGetAcquisitionRunsQuery,
   useGetResearchConfigurationQuery,
-  useSaveResearchConfigurationMutation,
   useCancelAcquisitionRunMutation,
   useGetAcquisitionRunQuery,
   useGetEvidenceOriginalQuery,
@@ -1357,6 +1374,7 @@ export const {
   useGetRuntimeDiscoveryContradictionsQuery,
   useGetReviewCompletionQuery,
   useGetEvidencePackageQuery,
+  useLazyGetEvidencePackageQuery,
   useGetEvidenceNeutralQualificationQuery,
   useSaveEvidenceNeutralQualificationMutation,
   useLazyGetEvidenceNeutralQualificationReceiptQuery,

@@ -499,6 +499,23 @@ describe('Exact modern Understanding bindings', () => {
     await screen.findByText(/Provider safety blocked generation/)
     expect(calls.execute).toHaveBeenCalledTimes(1); expect(screen.getByRole('button', { name: 'Generate section', exact: true })).toBeDisabled()
   })
+  it('displays the exact missing support asset correction without retrying or claiming generation', async () => {
+    const message = 'Package "package-vmf" v3.1.5, skill "skill-context" has no active, runtime-accessible match for support asset ID "asset-missing" (0 matches; 0 eligible assets for this skill). Verify or install the matching active, runtime-accessible asset for this exact package and skill, then validate the package before retrying.'
+    calls.execute.mockReturnValue({ unwrap: () => Promise.reject({ status: 409, data: { error: { code: 'CONFLICT', message,
+      details: { reason: 'DEPENDENCY_LOCK_EVIDENCE_MISMATCH', contractIssue: 'RUNTIME_SUPPORT_ASSETS_MISSING', packageKey: 'package-vmf', packageVersion: '3.1.5', skillKey: 'skill-context', assetId: 'asset-missing', matchCount: 0, assetResolution: 'MISSING', eligibleStoredAssetCount: 0, eligibleDeclaredIdentityCount: 1 } } } }) })
+    mount(fixture())
+    await userEvent.click(screen.getByRole('button', { name: 'Generate section', exact: true }))
+    expect(calls.execute).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm generation' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe(`${message} Refresh and inspect before another command.`)
+    const generate = screen.getByRole('button', { name: 'Generate section', exact: true })
+    expect(generate).toBeDisabled()
+    await userEvent.click(generate)
+    expect(calls.execute).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText(/^Understanding generated\./)).not.toBeInTheDocument()
+    expect(screen.getByText('No generated Understanding is recorded for this section.')).toBeInTheDocument()
+  })
   it('suppresses late callbacks and reads after unmount', async () => {
     let resolve; calls.execute.mockReturnValue({ unwrap: () => new Promise(done => { resolve = done }) })
     const view = mount(fixture()); await userEvent.click(screen.getByRole('button', { name: 'Generate section', exact: true })); await userEvent.click(screen.getByRole('button', { name: 'Confirm generation' }))
@@ -637,4 +654,91 @@ it('uses only the matching current renderer and bootstrap for locked availabilit
   expect(calls.execute).not.toHaveBeenCalled()
   expect(calls.mutate).not.toHaveBeenCalled()
   expect(calls.upload).not.toHaveBeenCalled()
+})
+
+describe('Default section intent during command refresh', () => {
+  it.each(['saved', 'rejected'])('settles a %s default-section command across temporarily mismatched catalogue reads', async outcome => {
+    let resolve, reject
+    calls.execute.mockReturnValue({ unwrap: () => new Promise((done, fail) => { resolve = done; reject = fail }) })
+    const initial = fixture(), after = fixture('v2', '2026-10-10T18:01:00.000Z')
+    if (outcome === 'saved') {
+      after.detail.section.sectionDetail.generated = { ...generated(), generatedAt: after.renderer.runtimeInstance.updatedAt }
+      after.detail.section.sectionDetail.state.status = 'GENERATED'
+    }
+    const onDraftState = vi.fn(), setSearch = vi.fn()
+    const props = { scope, session: getSessionRevision(), canUpdate: true, search: new URLSearchParams(), setSearch, onDraftState }
+    const view = mount(initial, props, true)
+    const rendererRefresh = calls.renderer.mock.results.at(-1).value.refetch
+    const bootstrapRefresh = calls.bootstrap.mock.results.at(-1).value.refetch
+    const sectionRefresh = calls.section.mock.results.at(-1).value.refetch
+    rendererRefresh.mockResolvedValue({ data: after.renderer })
+    bootstrapRefresh.mockResolvedValue({ data: after.bootstrap })
+    sectionRefresh.mockResolvedValue({ data: after.detail })
+    await userEvent.click(screen.getByRole('button', { name: 'Generate section', exact: true }))
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm generation' }))
+    calls.renderer.mockReturnValue({ data: after.renderer, currentData: after.renderer, refetch: rendererRefresh })
+    view.rerender(<MemoryRouter><ScopedStructure {...props} /></MemoryRouter>)
+    expect(screen.getByText(/selected workspace, package or section could not be verified/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Generate section', exact: true })).not.toBeInTheDocument()
+    await act(async () => {
+      if (outcome === 'saved') resolve({})
+      else reject({ status: 409, data: { error: { code: 'CONFLICT', message: 'Unit current-basis rejection.' } } })
+    })
+    expect(onDraftState.mock.calls.at(-1)[0].busy).toBe(false)
+    calls.bootstrap.mockReturnValue({ data: after.bootstrap, currentData: after.bootstrap, refetch: bootstrapRefresh })
+    calls.section.mockReturnValue({ data: after.detail, currentData: after.detail, refetch: sectionRefresh })
+    view.rerender(<MemoryRouter><ScopedStructure {...props} /></MemoryRouter>)
+    if (outcome === 'saved') {
+      expect(screen.getByText(/^Understanding generated\. Current reads verified/)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Regenerate section', exact: true })).toBeEnabled()
+      expect(rendererRefresh).toHaveBeenCalledOnce(); expect(bootstrapRefresh).toHaveBeenCalledOnce(); expect(sectionRefresh).toHaveBeenCalledOnce()
+    } else {
+      expect(screen.getByRole('alert')).toHaveTextContent('Unit current-basis rejection. Refresh and inspect before another command.')
+      expect(screen.getByRole('button', { name: 'Generate section', exact: true })).toBeDisabled()
+      expect(rendererRefresh).not.toHaveBeenCalled(); expect(bootstrapRefresh).not.toHaveBeenCalled(); expect(sectionRefresh).not.toHaveBeenCalled()
+    }
+    await userEvent.click(screen.getByRole('tab', { name: 'Understanding', exact: true }))
+    expect(setSearch).toHaveBeenCalledOnce()
+    expect(setSearch.mock.calls[0][0].get('section')).toBe('customer-context')
+    expect(setSearch.mock.calls[0][0].get('sectionView')).toBe('understanding')
+    expect(calls.execute).toHaveBeenCalledTimes(1)
+    expect(calls.accept).not.toHaveBeenCalled()
+  })
+  it('lets an explicit section query override the remembered default', () => {
+    const f = fixture(), second = { ...f.renderer.sections[0], sectionKey: 'second-section', runtimePath: 'framework_state.sections.second_section', label: 'Second section' }
+    const native = structuredClone(f.bootstrap.sections[0])
+    native.sectionKey = 'second_section'
+    native.sectionDetail.lineage = { sectionKey: second.sectionKey, runtimePath: second.runtimePath }
+    f.renderer.sections.push(second); f.bootstrap.sections.push(native)
+    const view = mount(f, {}, true)
+    calls.section.mockReturnValue({ data: { control: f.detail.control, section: native }, refetch: vi.fn() })
+    view.rerender(<MemoryRouter><ScopedStructure scope={scope} session={getSessionRevision()} canUpdate search={new URLSearchParams('section=second-section&sectionView=understanding')} setSearch={vi.fn()} /></MemoryRouter>)
+    expect(screen.getByRole('heading', { name: 'Second section' })).toBeInTheDocument()
+    expect(calls.section.mock.calls.at(-1)[0].sectionKey).toBe('second_section')
+    expect(calls.execute).not.toHaveBeenCalled()
+  })
+  it('does not finish an old default-section command in a replacement customer scope', async () => {
+    let resolve
+    calls.execute.mockReturnValue({ unwrap: () => new Promise(done => { resolve = done }) })
+    const view = mount(fixture(), {}, true)
+    await userEvent.click(screen.getByRole('button', { name: 'Generate section', exact: true }))
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm generation' }))
+    const nextScope = { ...scope, customerId: 'customer-2', tenantId: 'tenant-2', workspaceId: 'root-2', runtimeInstanceId: 'revision-2' }
+    const next = fixture()
+    Object.assign(next.renderer.runtimeInstance, { id: 'id-2', customerId: nextScope.customerId, tenantId: nextScope.tenantId, runtimeInstanceKey: nextScope.runtimeInstanceId })
+    next.renderer.revision.rootRuntimeInstanceKey = nextScope.workspaceId
+    next.renderer.revision.lineage[0].runtimeInstanceKey = nextScope.runtimeInstanceId
+    const rendererRefresh = vi.fn(), bootstrapRefresh = vi.fn(), sectionRefresh = vi.fn()
+    calls.renderer.mockReturnValue({ data: next.renderer, currentData: next.renderer, refetch: rendererRefresh })
+    calls.bootstrap.mockReturnValue({ data: next.bootstrap, currentData: next.bootstrap, refetch: bootstrapRefresh })
+    calls.section.mockReturnValue({ data: next.detail, currentData: next.detail, refetch: sectionRefresh })
+    const session = getSessionRevision()
+    view.rerender(<MemoryRouter><ScopedStructure key={JSON.stringify([nextScope, session])} scope={nextScope} session={session} canUpdate search={new URLSearchParams()} setSearch={vi.fn()} /></MemoryRouter>)
+    await act(async () => resolve({}))
+    expect(calls.renderer.mock.calls.at(-1)[0].customerId).toBe(nextScope.customerId)
+    expect(screen.getByRole('button', { name: 'Generate section', exact: true })).toBeEnabled()
+    expect(screen.queryByText('Submitting the selected section command…')).not.toBeInTheDocument()
+    expect(rendererRefresh).not.toHaveBeenCalled(); expect(bootstrapRefresh).not.toHaveBeenCalled(); expect(sectionRefresh).not.toHaveBeenCalled()
+    expect(calls.execute).toHaveBeenCalledTimes(1)
+  })
 })

@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ToasterProvider } from '../../components/Toaster'
 import { formatDateTime } from '../../utils/dateTime.js'
+const BrowserURL = globalThis.URL
 import {
   usePlanRuntimeOutcomeRequestMutation,
   useConfirmRuntimeOutcomeRequestPlanMutation,
@@ -408,11 +409,10 @@ describe('OutcomeStudioWorkspace', () => {
     useLazyGetRuntimeOutcomeDraftCompareQuery.mockReturnValue([loadDraftCompare, { isFetching: false, error: null }])
     useLazyGetRuntimeOutcomeDraftPreviewQuery.mockReturnValue([loadDraftPreview, { isFetching: false, error: null }])
     useLazyGetRuntimeOutcomeSessionQuery.mockReturnValue([loadSessionForReconciliation, { isFetching: false, error: null }])
-    vi.stubGlobal('URL', {
-      ...URL,
+    vi.stubGlobal('URL', Object.assign(class extends BrowserURL {}, {
       createObjectURL: vi.fn(() => 'blob:outcome-export'),
       revokeObjectURL: vi.fn(),
-    })
+    }))
     HTMLAnchorElement.prototype.click = vi.fn()
   })
 
@@ -1778,6 +1778,183 @@ describe('OutcomeStudioWorkspace', () => {
     expect(screen.queryByText('Output Lab asset')).not.toBeInTheDocument()
   })
 
+  it.each(['preview', 'saved'])('shows exact source-only drafting use without inventing verification in the %s plan', async (phase) => {
+    const user = userEvent.setup()
+    const proposal = {
+      contractVersion: 'native-source-assertion-draft-proposal.v1', status: 'PROPOSED',
+      draftingUse: 'SOURCE_ASSERTIONS_ONLY_NOT_SOURCE_VERIFICATION',
+      assertions: [
+        { evidenceReference: 'quote-one', sourceReference: 'source-one', sourceLabel: 'Recorded public page',
+          sourceUrl: 'https://example.test/public-report', exactExcerpt: '  The source states its remit.  ',
+          capture: { capturedAt: '2026-11-27T12:00:00.000Z' }, review: { rationale: 'Accepted as a source assertion only.' },
+          unknowns: ['effective business date', 'independent verification'], restrictions: ['No stronger claim'] },
+        { evidenceReference: 'quote-two', sourceReference: 'source-two', sourceLabel: 'Recorded page title',
+          sourceUrl: 'https://example.test/about', exactExcerpt: '<script>inventedClaim()</script>',
+          capture: {}, review: {}, unknowns: ['business scope'], restrictions: ['Source metadata only'] },
+      ],
+      sections: [
+        { targetSectionKey: 'purpose', heading: 'Purpose', representation: 'REQUEST_CONTEXT', evidenceReferences: [] },
+        { targetSectionKey: 'findings', heading: 'Findings', representation: 'SOURCE_ASSERTIONS', evidenceReferences: ['quote-one'] },
+        { targetSectionKey: 'limits', heading: 'Limits', representation: 'RECORDED_LIMITATIONS', evidenceReferences: [] },
+      ],
+      omissions: [{ evidenceReference: 'quote-two', reason: 'SOURCE_METADATA_ONLY' }],
+      sourceRelationshipReviews: [{ contradictionId: 'pair-one', evidenceReferences: ['quote-one', 'quote-two'],
+        reviewStatus: 'NOT_CONTRADICTORY', businessDimensions: { scope: 'UNRESOLVED', time: 'UNRESOLVED' },
+        limitation: 'This decision concerns only the recorded source pair.' }],
+    }
+    const evidence = { mode: 'NATIVE_SOURCE_ASSERTIONS', draftingBasis: 'SOURCE_PRESENTED_ONLY',
+      status: 'READY_TO_DRAFT', canExecute: true, clarification: { required: false }, sectionLedger: [
+        { heading: 'Purpose', required: true, status: 'REQUEST_CONTEXT' },
+        { heading: 'Findings', required: true, status: 'SOURCE_ASSERTION_CONTEXT' },
+        { heading: 'Limits', required: true, status: 'RECORDED_LIMITATIONS' },
+      ] }
+    planRequest.mockReturnValue(resolvedMutation({ data: planResult({ status: 'CONFIRMATION_REQUIRED',
+      question: '', intent: confirmationIntent(), evidenceToMeaning: evidence, nativeSourceProposal: proposal }) }))
+    const saved = savedPlan()
+    saved.execution = { status: 'BLOCKED', canExecute: false, reason: 'REQUEST_EXECUTION_NOT_ENABLED' }
+    saved.plan.evidenceToMeaning = evidence
+    saved.plan.nativeSourceProposal = { ...proposal, status: 'CONFIRMED' }
+    confirmPlan.mockReturnValue(resolvedMutation({ data: saved }))
+    const { container } = renderPage()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your request' }), { target: { value: 'Create a source-attributed briefing.' } })
+    await user.click(screen.getByRole('button', { name: 'Plan request' }))
+    if (phase === 'saved') await user.click(await screen.findByRole('button', { name: 'Confirm and save plan' }))
+    const region = await screen.findByRole('region', { name: 'Source statements proposed for drafting' })
+    expect(within(region).getByRole('heading', { name: phase === 'saved' ? 'Confirmed drafting use' : 'Source statements proposed for drafting' })).toBeInTheDocument()
+    expect(region).toHaveTextContent('not independently verified business facts')
+    expect(region).toHaveTextContent('does not verify the sources or change the locked evidence')
+    expect(region).toHaveTextContent('effective business date; independent verification')
+    expect(region).toHaveTextContent('Quotation 2 — Source metadata only')
+    expect(region).toHaveTextContent('Scope: Unresolved; Time: Unresolved')
+    expect(region).toHaveTextContent('https://example.test/public-report')
+    expect(region.querySelector('blockquote').textContent).toBe('  The source states its remit.  ')
+    expect(region).toHaveTextContent('<script>inventedClaim()</script>')
+    expect(container.querySelector('script')).toBeNull()
+    const readiness = screen.getByRole('region', { name: 'Evidence readiness' })
+    expect(readiness).toHaveTextContent('This does not establish the business claims')
+    expect(readiness).toHaveTextContent('The confirmed request; no new customer facts')
+    expect(readiness).not.toHaveTextContent('Required; supporting evidence available')
+    expect(screen.getByRole('button', { name: 'Generate draft' })).toBeDisabled()
+    expect(generateResponse).not.toHaveBeenCalled()
+    expect(confirmPlan).toHaveBeenCalledTimes(phase === 'saved' ? 1 : 0)
+  })
+
+  const sourceBriefProposal = () => ({
+    contractVersion: 'native-source-assertion-draft-proposal.v2', status: 'PROPOSED',
+    draftingUse: 'SOURCE_ASSERTIONS_ONLY_NOT_SOURCE_VERIFICATION',
+    assertions: [{ evidenceReference: 'quote-one', sourceReference: 'source-one', sourceLabel: 'Recorded public page',
+      sourceUrl: 'https://example.test/public-report', exactExcerpt: '  The source states its remit.  ',
+      capture: { capturedAt: '2026-11-27T12:00:00.000Z' }, review: { rationale: 'Accepted as a source assertion only.' },
+      unknowns: ['independent verification'], restrictions: ['No stronger claim'] }],
+    sections: [
+      { targetSectionKey: 'purpose', heading: 'Purpose', representation: 'REQUEST_CONTEXT', evidenceReferences: [], narrative: '', requestUse: 'PURPOSE' },
+      { targetSectionKey: 'findings', heading: 'Findings', representation: 'SOURCE_ASSERTIONS', evidenceReferences: ['quote-one'],
+        narrative: 'The recorded source describes its public remit.', requestUse: null },
+      { targetSectionKey: 'limits', heading: 'Limits', representation: 'RECORDED_LIMITATIONS', evidenceReferences: [], narrative: '', requestUse: null },
+      { targetSectionKey: 'questions', heading: 'Questions', representation: 'REQUEST_CONTEXT', evidenceReferences: [], narrative: '', requestUse: 'FOLLOW_UP' },
+    ], omissions: [], sourceRelationshipReviews: [],
+  })
+
+  it.each(['preview', 'saved'])('shows v2 interpretation separately from exact quotations in the %s plan', async phase => {
+    const user = userEvent.setup(), proposal = sourceBriefProposal()
+    proposal.sections[1].narrative += ' <script>untrustedInterpretation()</script>'
+    const evidence = { mode: 'NATIVE_SOURCE_ASSERTIONS', draftingBasis: 'SOURCE_PRESENTED_ONLY',
+      status: 'READY_TO_DRAFT', canExecute: true, clarification: { required: false }, sectionLedger: [] }
+    const planned = planResult({ status: 'CONFIRMATION_REQUIRED', question: '', intent: confirmationIntent(),
+      evidenceToMeaning: evidence, nativeSourceProposal: proposal })
+    planRequest.mockReturnValue(resolvedMutation({ data: planned }))
+    const saved = savedPlan()
+    saved.execution = { status: 'BLOCKED', canExecute: false, reason: 'REQUEST_EXECUTION_NOT_ENABLED' }
+    saved.plan.evidenceToMeaning = evidence
+    saved.plan.nativeSourceProposal = { ...proposal, status: 'CONFIRMED' }
+    confirmPlan.mockReturnValue(resolvedMutation({ data: saved }))
+    const { container } = renderPage()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your request' }), { target: { value: 'Create a source-attributed briefing.' } })
+    await user.click(screen.getByRole('button', { name: 'Plan request' }))
+    const confirmation = await screen.findByRole('button', { name: 'Confirm and save plan' })
+    expect(confirmation).toBeEnabled()
+    if (phase === 'saved') await user.click(confirmation)
+    const region = await screen.findByRole('region', { name: 'Source statements proposed for drafting' })
+    expect(region).toHaveTextContent(phase === 'saved' ? 'Confirmed for drafting: source-grounded interpretation' : 'Proposed source-grounded interpretation')
+    expect(within(region).getByText(proposal.sections[1].narrative).textContent).toBe(proposal.sections[1].narrative)
+    expect(region).toHaveTextContent('Neither citation checks nor confirmation prove that an interpretation is faithful')
+    expect(region).toHaveTextContent('Confirmed purpose')
+    expect(region).toHaveTextContent('Source follow-up questions')
+    expect(region).toHaveTextContent('Quotation 1')
+    expect(region.querySelector('blockquote').textContent).toBe(proposal.assertions[0].exactExcerpt)
+    expect(region).toHaveTextContent('independent verification')
+    expect(container.querySelector('script')).toBeNull()
+    expect(generateResponse).not.toHaveBeenCalled()
+    expect(confirmPlan).toHaveBeenCalledTimes(phase === 'saved' ? 1 : 0)
+    if (phase === 'saved') expect(confirmPlan.mock.calls[0][0].body).toEqual({ continuation: planned.continuation, confirm: true })
+  })
+
+  it.each([
+    ['missing narrative', proposal => { delete proposal.sections[1].narrative }],
+    ['non-string narrative', proposal => { proposal.sections[1].narrative = { text: 'Not the contract' } }],
+    ['oversized UTF8 narrative', proposal => { proposal.sections[1].narrative = '€'.repeat(201) }],
+    ['unpaired Unicode', proposal => { proposal.sections[1].narrative = '\ud800' }],
+    ['source request use', proposal => { proposal.sections[1].requestUse = 'PURPOSE' }],
+    ['request narrative', proposal => { proposal.sections[0].narrative = 'A new assertion' }],
+    ['missing request use', proposal => { delete proposal.sections[0].requestUse }],
+    ['unknown request use', proposal => { proposal.sections[0].requestUse = 'CUSTOMER_FACT' }],
+    ['limitation request use', proposal => { proposal.sections[2].requestUse = 'FOLLOW_UP' }],
+    ['unresolved support', proposal => { proposal.sections[1].evidenceReferences = ['other-quotation'] }],
+    ['no source interpretation', proposal => { proposal.sections.splice(1, 1) }],
+    ['oversized total narratives', proposal => {
+      proposal.sections[1].narrative = 'a'.repeat(500)
+      proposal.sections.push(...['second', 'third'].map(key => ({ ...proposal.sections[1], targetSectionKey: key, heading: key })))
+    }],
+  ])('blocks Confirm for v2 %s without dispatching', async (_label, change) => {
+    const user = userEvent.setup(), proposal = sourceBriefProposal(); change(proposal)
+    planRequest.mockReturnValue(resolvedMutation({ data: planResult({ status: 'CONFIRMATION_REQUIRED', question: '',
+      intent: confirmationIntent(), evidenceToMeaning: { mode: 'NATIVE_SOURCE_ASSERTIONS' }, nativeSourceProposal: proposal }) }))
+    renderPage()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your request' }), { target: { value: 'Create a source-attributed briefing.' } })
+    await user.click(screen.getByRole('button', { name: 'Plan request' }))
+    expect(await screen.findByText('The source-use proposal could not be displayed. Reopen the plan before confirming its use.')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Source statements proposed for drafting' })).not.toBeInTheDocument()
+    const confirm = screen.getByRole('button', { name: 'Confirm and save plan' })
+    expect(confirm).toBeDisabled()
+    await user.click(confirm)
+    expect(confirmPlan).not.toHaveBeenCalled()
+    expect(generateResponse).not.toHaveBeenCalled()
+  })
+
+  it('allows the exact v2 UTF8 narrative limits without changing quotation text', async () => {
+    const user = userEvent.setup(), proposal = sourceBriefProposal()
+    proposal.sections[1].narrative = 'é'.repeat(300)
+    proposal.sections.push({ ...proposal.sections[1], targetSectionKey: 'additional', heading: 'Additional findings', narrative: '€'.repeat(200) })
+    planRequest.mockReturnValue(resolvedMutation({ data: planResult({ status: 'CONFIRMATION_REQUIRED', question: '',
+      intent: confirmationIntent(), evidenceToMeaning: { mode: 'NATIVE_SOURCE_ASSERTIONS' }, nativeSourceProposal: proposal }) }))
+    renderPage()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your request' }), { target: { value: 'Create a source-attributed briefing.' } })
+    await user.click(screen.getByRole('button', { name: 'Plan request' }))
+    const region = await screen.findByRole('region', { name: 'Source statements proposed for drafting' })
+    expect(within(region).getByText('é'.repeat(300))).toBeInTheDocument()
+    expect(within(region).getByText('€'.repeat(200))).toBeInTheDocument()
+    expect(region.querySelector('blockquote').textContent).toBe(proposal.assertions[0].exactExcerpt)
+    expect(screen.getByRole('button', { name: 'Confirm and save plan' })).toBeEnabled()
+    expect(confirmPlan).not.toHaveBeenCalled()
+  })
+
+  it.each(['unsupported', 'missing'])('blocks confirmation of an %s native source-use proposal', async (state) => {
+    const user = userEvent.setup()
+    planRequest.mockReturnValue(resolvedMutation({ data: planResult({ status: 'CONFIRMATION_REQUIRED',
+      question: '', intent: confirmationIntent(), evidenceToMeaning: { mode: 'NATIVE_SOURCE_ASSERTIONS' },
+      nativeSourceProposal: state === 'unsupported' ? { contractVersion: 'future-version' } : undefined }) }))
+    renderPage()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your request' }), { target: { value: 'Create a source-attributed briefing.' } })
+    await user.click(screen.getByRole('button', { name: 'Plan request' }))
+    expect(await screen.findByText('The source-use proposal could not be displayed. Reopen the plan before confirming its use.')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Source statements proposed for drafting' })).not.toBeInTheDocument()
+    const confirm = screen.getByRole('button', { name: 'Confirm and save plan' })
+    expect(confirm).toBeDisabled()
+    await user.click(confirm)
+    expect(generateResponse).not.toHaveBeenCalled()
+    expect(confirmPlan).not.toHaveBeenCalled()
+  })
+
   it.each(['preview', 'saved'])('SS-040 shows required clarification and optional omission in the %s plan', async (phase) => {
     const user = userEvent.setup()
     const evidence = { status: 'CLARIFICATION_REQUIRED', canExecute: false,
@@ -2971,4 +3148,163 @@ describe('OutcomeStudioWorkspace', () => {
     expect(screen.getByRole('textbox', { name: 'Your request' })).toBeDisabled()
     assertNoExecution()
   })
+
+  const recordedExecutionSession = () => ({
+    ...session, drafts: [], assets: [],
+    executionDiagnostics: {
+      status: 'AVAILABLE', sessionId: 'session-1', requestId: planningRequestId, planId: 'plan-recorded', truncated: false,
+      stages: [{
+        stage: 'ARL_MEANING_REVIEW', stageExecutionId: 'stage-arl-recorded', status: 'FAILED', attemptNumber: 0,
+        startedAt: '2026-11-30T10:00:00.000Z', completedAt: '2026-11-30T10:01:00.000Z',
+        failure: { code: 'ARL_MEANING_REVIEW_REQUIRED_CHANGE', message: 'The saved review requires changes.', retryable: false },
+        review: { status: 'AVAILABLE', overallStatus: 'FAIL', findings: [
+          'ANALYTICAL_STRENGTH', 'COHERENCE', 'PRIORITISATION', 'EVIDENCE_USE', 'DECISION_USEFULNESS',
+        ].map((dimension, index) => ({ dimension, status: index === 4 ? 'PASS' : 'FAIL',
+          finding: `Recorded assessment ${dimension}`, requiredChange: index !== 4 })) },
+      }, {
+        stage: 'WORKING_DRAFT', stageExecutionId: 'stage-wd-recorded', status: 'SUCCEEDED', attemptNumber: 2,
+        startedAt: '2026-11-30T09:50:00.000Z', completedAt: '2026-11-30T09:59:00.000Z', failure: null, review: null,
+      }],
+      rawProviderPayload: 'DO_NOT_RENDER_INTERNAL_PAYLOAD',
+    },
+  })
+  const executionQuery = (recorded, overrides = {}) => ({
+    data: { data: recorded }, currentData: { data: recorded }, refetch: refetchSession,
+    originalArgs: { runtimeInstanceId: 'value-narrative-001', customerId: testScope.customerId, tenantId: testScope.tenantId, sessionId: 'session-1' },
+    requestId: 'session-read-1', fulfilledTimeStamp: 1, ...overrides,
+  })
+
+  it('refreshes the saved exact-session execution after a terminal Generate error without generating again', async () => {
+    const recorded = recordedExecutionSession()
+    generateResponse.mockReturnValue({ unwrap: vi.fn().mockRejectedValue({ status: 409, data: { error: {
+      code: 'ARL_MEANING_REVIEW_REQUIRED_CHANGE', message: 'Saved review needs changes.', requestId: 'http-reference-recorded',
+    } } }) })
+    refetchSession.mockImplementation(async () => {
+      useGetRuntimeOutcomeSessionQuery.mockReturnValue(executionQuery(recorded))
+      return { data: { data: recorded } }
+    })
+    renderPage()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Generate draft' }))
+    expect(await screen.findByText('Saved review needs changes. Reference: http-reference-recorded')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Saved execution records' })).not.toBeInTheDocument()
+    expect(refetchSession).toHaveBeenCalledTimes(1)
+    expect(generateResponse).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['customer', 'tenant', 'logout', 'runtime', 'session', 'unmount'])('does not refetch or reveal a late Generate failure after %s changes', async (change) => {
+    let reject
+    generateResponse.mockReturnValue({ unwrap: () => new Promise((resolve, fail) => { reject = fail }) })
+    const view = renderPage()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Generate draft' }))
+    if (change === 'customer') testScope.customerId = 'customer-002'
+    if (change === 'tenant') testScope.tenantId = 'tenant-002'
+    if (change === 'logout') authState.revision += 1
+    if (change === 'runtime') await user.click(screen.getByRole('button', { name: 'Switch test runtime' }))
+    if (change === 'session') await user.click(screen.getByRole('button', { name: 'Switch test session' }))
+    if (change === 'unmount') view.unmount()
+    else view.rerender(makePage())
+    await act(async () => reject({ status: 409, data: { error: { message: 'Private old-session failure', requestId: 'old-private-reference' } } }))
+    expect(refetchSession).not.toHaveBeenCalled()
+    expect(screen.queryByText(/Private old-session failure|old-private-reference/)).not.toBeInTheDocument()
+    expect(generateResponse).toHaveBeenCalledTimes(1)
+  })
+
+  const tracedExecutionSession = (overrides = {}) => ({
+    ...recordedExecutionSession(), requestPlan: { requestId: planningRequestId, planId: 'plan-recorded' },
+    savedDraftLineage: { status: 'AVAILABLE', privateMarker: 'PRIVATE_DEBUG_LINEAGE' },
+    developmentComparison: { enabled: true, status: 'AVAILABLE', sessionId: 'session-1', requestId: planningRequestId,
+      planId: 'plan-recorded', messageId: 'confirmed-message-1' },
+    currentLocalTrace: {
+      enabled: true, status: 'NO_TRACE', sessionId: 'session-1', requestId: planningRequestId, planId: 'plan-recorded',
+      traceId: null, correlationId: null, startedAt: null, updatedAt: null, expiresAt: null, truncated: false, events: [], ...overrides,
+    },
+  })
+
+  it.each(['ACTIVE', 'FAILED', 'COMPLETED', 'NO_TRACE', 'DISABLED', 'UNAVAILABLE'])('does not display retired local tracing for %s server data', (status) => {
+    const recorded = tracedExecutionSession({ status, traceId: 'private-trace-reference',
+      events: [{ sequence: 1, checkpointKey: 'PRIVATE_CODE_CHECKPOINT', phase: 'ERROR' }] })
+    useGetRuntimeOutcomeSessionQuery.mockReturnValue(executionQuery(recorded))
+    renderPage()
+    expect(screen.queryByRole('region', { name: 'Current local trace' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Refresh trace' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Recorded code checkpoints' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/private-trace-reference|PRIVATE_CODE_CHECKPOINT|PRIVATE_DEBUG_LINEAGE/)).not.toBeInTheDocument()
+    for (const name of ['Current local trace', 'Saved execution records', 'Current draft verification', 'Draft evidence lineage', 'Dev/Test draft preview', 'Development/Test paragraph comparison']) {
+      expect(screen.queryByRole('region', { name, exact: true })).not.toBeInTheDocument()
+    }
+    expect(screen.queryByRole('button', { name: 'Run one ARL comparison' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Review briefing revision once' })).not.toBeInTheDocument()
+    expect(useGetRuntimeOutcomeSessionQuery.mock.calls.at(-1)[1]).not.toHaveProperty('pollingInterval')
+    expect(refetchSession).not.toHaveBeenCalled()
+    expect(generateResponse).not.toHaveBeenCalled()
+  })
+
+  it.each(['success', 'failure'])('generates once without retired trace polling through %s', async (terminal) => {
+    let resolve, reject
+    const recorded = tracedExecutionSession({ status: 'ACTIVE' })
+    useGetRuntimeOutcomeSessionQuery.mockReturnValue(executionQuery(recorded))
+    generateResponse.mockReturnValue({ unwrap: () => new Promise((done, fail) => { resolve = done; reject = fail }) })
+    renderPage()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Generate draft' }))
+    expect(generateResponse).toHaveBeenCalledTimes(1)
+    expect(refetchSession).not.toHaveBeenCalled()
+    expect(useGetRuntimeOutcomeSessionQuery.mock.calls.every(([, options]) => !('pollingInterval' in options))).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Refresh trace' })).not.toBeInTheDocument()
+    await act(async () => terminal === 'success' ? resolve({ data: {} }) : reject({ status: 409, data: { error: { message: 'Unit terminal stop' } } }))
+    expect(useGetRuntimeOutcomeSessionQuery.mock.calls.every(([, options]) => !('pollingInterval' in options))).toBe(true)
+    expect(generateResponse).toHaveBeenCalledTimes(1)
+    expect(refetchSession).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['customer', 'tenant', 'logout', 'runtime', 'session', 'unmount'])('ignores a late Generate failure after %s changes without tracing', async (change) => {
+    let reject
+    const recorded = tracedExecutionSession({ status: 'ACTIVE', traceId: 'private-old-trace' })
+    useGetRuntimeOutcomeSessionQuery.mockReturnValue(executionQuery(recorded))
+    generateResponse.mockReturnValue({ unwrap: () => new Promise((done, fail) => { reject = fail }) })
+    const view = renderPage()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Generate draft' }))
+    expect(useGetRuntimeOutcomeSessionQuery.mock.calls.at(-1)[1]).not.toHaveProperty('pollingInterval')
+    if (change === 'customer') testScope.customerId = 'customer-002'
+    if (change === 'tenant') testScope.tenantId = 'tenant-002'
+    if (change === 'logout') authState.revision += 1
+    if (change === 'runtime') await user.click(screen.getByRole('button', { name: 'Switch test runtime' }))
+    if (change === 'session') await user.click(screen.getByRole('button', { name: 'Switch test session' }))
+    if (change === 'unmount') view.unmount()
+    else {
+      view.rerender(makePage())
+      expect(useGetRuntimeOutcomeSessionQuery.mock.calls.at(-1)[1]).not.toHaveProperty('pollingInterval')
+      expect(screen.queryByRole('region', { name: 'Current local trace' })).not.toBeInTheDocument()
+    }
+    await act(async () => reject({ status: 409, data: { error: { message: 'Late private trace failure' } } }))
+    expect(refetchSession).not.toHaveBeenCalled()
+    expect(screen.queryByText(/Late private trace failure/)).not.toBeInTheDocument()
+    expect(generateResponse).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['customer', 'tenant', 'logout', 'runtime', 'session', 'unmount'])('ignores a late Generate success after %s changes', async (change) => {
+    let resolve
+    const recorded = tracedExecutionSession({ status: 'ACTIVE' })
+    useGetRuntimeOutcomeSessionQuery.mockReturnValue(executionQuery(recorded))
+    generateResponse.mockReturnValue({ unwrap: () => new Promise((done) => { resolve = done }) })
+    const view = renderPage()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Generate draft' }))
+    if (change === 'customer') testScope.customerId = 'customer-002'
+    if (change === 'tenant') testScope.tenantId = 'tenant-002'
+    if (change === 'logout') authState.revision += 1
+    if (change === 'runtime') await user.click(screen.getByRole('button', { name: 'Switch test runtime' }))
+    if (change === 'session') await user.click(screen.getByRole('button', { name: 'Switch test session' }))
+    if (change === 'unmount') view.unmount()
+    else view.rerender(makePage())
+    await act(async () => resolve({ data: { draftId: 'private-old-draft' } }))
+    expect(refetchSession).not.toHaveBeenCalled()
+    expect(refetchStudio).not.toHaveBeenCalled()
+    expect(refetchReadiness).not.toHaveBeenCalled()
+    expect(screen.queryByText('Outcome Studio draft generated.')).not.toBeInTheDocument()
+    expect(screen.queryByText('private-old-draft')).not.toBeInTheDocument()
+    expect(generateResponse).toHaveBeenCalledTimes(1)
+  })
+
 })

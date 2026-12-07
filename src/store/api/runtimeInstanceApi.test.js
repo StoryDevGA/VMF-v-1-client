@@ -1,11 +1,35 @@
 import { buildAcquisitionRunsQuery } from './runtimeInstanceApi.js'
 import { buildCancelAcquisitionRunQuery } from './runtimeInstanceApi.js'
 import { buildDownloadEvidenceOriginalQuery, handleEvidenceOriginalContent, useDownloadEvidenceOriginalMutation } from './runtimeInstanceApi.js'
-import { buildResearchConfigurationQuery, buildSaveResearchConfigurationQuery } from './runtimeInstanceApi.js'
+import { buildResearchConfigurationQuery } from './runtimeInstanceApi.js'
+import { buildWebResearchRunsQuery, buildWebResearchRunQuery, buildStartWebResearchRunQuery,
+  useStartWebResearchRunMutation, useGetWebResearchRunsQuery, useGetWebResearchRunQuery } from './runtimeInstanceApi.js'
 import { describe, expect, it } from 'vitest'
 import { buildSubmitRuntimePostLockEvidenceQuery, buildRuntimePostLockEvidenceQuery,
   useSubmitRuntimePostLockEvidenceMutation, useLazyGetRuntimePostLockEvidenceQuery } from './runtimeInstanceApi.js'
 import { configureStore } from '@reduxjs/toolkit'
+import { useLazyGetEvidencePackageQuery } from './runtimeInstanceApi.js'
+
+it('exports a lazy read of the existing scoped package endpoint for post-commit refresh', () => {
+  expect(typeof useLazyGetEvidencePackageQuery).toBe('function')
+  expect(typeof runtimeInstanceApi.endpoints.getEvidencePackage.initiate).toBe('function')
+})
+
+describe('direct web research transport', () => {
+  it('uses the dedicated scoped POST without any legacy action or local ownership fields', () => {
+    const body = { requestKey: 'unit-key', input: { companyName: 'Unit-only input' } }
+    expect(buildStartWebResearchRunQuery({ runtimeInstanceId: 'revision/1', customerId: 'customer & one', tenantId: 'tenant/one', body, sessionRevision: 8 }))
+      .toEqual({ url: '/runtime-instances/revision%2F1/web-research-runs?customerId=customer+%26+one&tenantId=tenant%2Fone', method: 'POST', body })
+  })
+  it('keeps request-key recovery read-only and encodes the exact detail route', () => {
+    expect(buildWebResearchRunsQuery({ runtimeInstanceId: 'r/1', customerId: 'c', tenantId: 't', requestKey: 'key/?', sessionRevision: 8 }))
+      .toBe('/runtime-instances/r%2F1/web-research-runs?customerId=c&tenantId=t&requestKey=key%2F%3F')
+    expect(buildWebResearchRunQuery({ runtimeInstanceId: 'r/1', customerId: 'c', tenantId: 't', runId: 'run/?', sessionRevision: 8 }))
+      .toBe('/runtime-instances/r%2F1/web-research-runs/run%2F%3F?customerId=c&tenantId=t')
+    for (const hook of [useStartWebResearchRunMutation, useGetWebResearchRunsQuery, useGetWebResearchRunQuery]) expect(typeof hook).toBe('function')
+    for (const endpoint of ['startWebResearchRun', 'getWebResearchRuns', 'getWebResearchRun']) expect(typeof runtimeInstanceApi.endpoints[endpoint].initiate).toBe('function')
+  })
+})
 
 describe('audited retained original attachment transport', () => {
   it('uses the existing encoded scoped byte route without local cache ownership on the wire', () => {
@@ -29,7 +53,7 @@ describe('audited retained original attachment transport', () => {
 })
 
 describe('Structure session cache ownership', () => {
-  it.each(['getRuntimeRenderer', 'getRuntimeStateBootstrap', 'getRuntimeStateSectionSummary', 'getResearchConfiguration'])('%s isolates a same-scope new session and late old fulfillment', async endpoint => {
+  it.each(['getRuntimeRenderer', 'getRuntimeStateBootstrap', 'getRuntimeStateSectionSummary', 'getResearchConfiguration', 'getWebResearchRuns', 'getWebResearchRun'])('%s isolates a same-scope new session and late old fulfillment', async endpoint => {
     const store = configureStore({ reducer: { [runtimeInstanceApi.reducerPath]: runtimeInstanceApi.reducer },
       middleware: getDefaultMiddleware => getDefaultMiddleware().concat(runtimeInstanceApi.middleware) })
     const scope = { runtimeInstanceId: 'same-runtime', customerId: 'shared-customer', tenantId: 'same-tenant', sectionKey: 'customer_context' }
@@ -1420,12 +1444,10 @@ describe('SS-042 canonical provenance query contracts', () => {
   })
 })
 
-it('scopes configuration reads and saves without transmitting cache session identity', () => {
+it('scopes recorded configuration reads without transmitting cache session identity', () => {
  const scope = { runtimeInstanceId: 'revision/3', customerId: 'customer & one', tenantId: 'tenant/one', sessionRevision: 8 }
  const url = '/runtime-instances/revision%2F3/research-configuration?customerId=customer+%26+one&tenantId=tenant%2Fone'
  expect(buildResearchConfigurationQuery(scope)).toBe(url)
- const body = { expectedConfigurationVersion: null, settings: { sources: ['WEBSITE'] } }
- expect(buildSaveResearchConfigurationQuery({ ...scope, body })).toEqual({ url, method: 'PUT', body })
 })
 
 it('scopes explicit cancellation without sending session identity or adding retry instructions', () => {

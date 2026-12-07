@@ -236,11 +236,15 @@ const queries = {
   useLazyGetEvidenceNeutralQualificationReceiptQuery: () => [vi.fn()],
   useLazyGetEvidenceNeutralQualificationRequestQuery: () => [vi.fn()],
   useGetEvidencePackageQuery: () => ({ error: { status: 503 }, refetch: vi.fn() }),
+  useLazyGetEvidencePackageQuery: () => [vi.fn()],
+  useGetWebResearchRunsQuery: () => ({ error: { status: 503 }, isUninitialized: true, refetch: vi.fn() }),
+  useGetWebResearchRunQuery: () => ({ error: { status: 503 }, isUninitialized: true, refetch: vi.fn() }),
+  useStartWebResearchRunMutation: () => [vi.fn()],
   useLazyGetEvidencePackageReceiptQuery: () => [vi.fn()],
   useBatchReviewEvidenceMutation: () => [vi.fn()],
   useFreezeEvidencePackageMutation: () => [vi.fn()],
   useSaveEvidencePackageMutation: () => [vi.fn()],
-  useCancelAcquisitionRunMutation: () => [vi.fn()], useSaveResearchConfigurationMutation: () => [vi.fn()], useExecuteRuntimeActionMutation: () => [calls.execute],
+  useCancelAcquisitionRunMutation: () => [vi.fn()], useExecuteRuntimeActionMutation: () => [calls.execute],
   useAcceptRuntimeDiscoveryMutation: () => [vi.fn()],
   useGetAcquisitionRunsQuery: () => ({ refetch: vi.fn() }),
   useGetAcquisitionRunQuery: () => ({}),
@@ -619,17 +623,19 @@ describe('Intelligence Hub', () => {
       graphInspectionContext: 'workspace-1:revision-2:customer-1:tenant-1', graphMode: 'Impact', graphObjectId: 'source:outside', graphObjectView: 'object' })
     render(<MemoryRouter initialEntries={['/app/intelligence?' + params]}><IntelligenceHub /><LocationProof /></MemoryRouter>)
     const user = userEvent.setup()
-    expect(within(screen.getByRole('region', { name: 'Selected object neighbourhood' })).getByText('source:outside')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Next relationship page' }))
+    const graph = within(screen.getByRole('tabpanel', { name: 'Intelligence Graph' }))
+    const neighbourhood = () => within(graph.getByRole('region', { name: 'Selected object neighbourhood' }))
+    expect(neighbourhood().getByText('source:outside')).toBeInTheDocument()
+    await user.click(neighbourhood().getByRole('button', { name: 'Next relationship page' }))
     expect(screen.getByTestId('route-proof')).toHaveTextContent('graphAfterEdgeKey=edge%3Aa%3A047')
-    expect(screen.getByText(/This continuation page is exhausted/)).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: /Open selected object’s exact source/ }))
+    expect(neighbourhood().getByText(/This continuation page is exhausted/)).toBeInTheDocument()
+    await user.click(neighbourhood().getByRole('button', { name: /Open selected object’s exact source/ }))
     expect(screen.getByTestId('route-proof')).toHaveTextContent('sourceId=recorded-source')
-    await user.click(screen.getByRole('link', { name: 'Return to graph inspection →' }))
+    await user.click(within(screen.getByRole('tabpanel', { name: 'Sources' })).getByRole('link', { name: 'Return to graph inspection →' }))
     expect(screen.getByTestId('route-proof')).toHaveTextContent('graphAfterEdgeKey=edge%3Aa%3A047')
-    await user.click(screen.getByRole('button', { name: 'First relationship page' }))
+    await user.click(neighbourhood().getByRole('button', { name: 'First relationship page' }))
     expect(screen.getByTestId('route-proof')).not.toHaveTextContent('graphAfterEdgeKey')
-    await user.click(screen.getByRole('button', { name: /Connected evidence 000/ }))
+    await user.click(neighbourhood().getByRole('button', { name: /Connected evidence 000/ }))
     expect(screen.getByTestId('route-proof')).toHaveTextContent('graphObjectId=evidence%3A000')
   })
   it.each(['loading', 'failed', 'wrong scope'])('withholds retained neighbourhood success on %s', condition => {
@@ -1032,15 +1038,16 @@ describe('Intelligence Hub', () => {
     sourcePageFixture = sourceFixture()
     const search = '?runtimeInstanceId=workspace-1&revisionId=revision-2&view=sources&sourceContext=workspace-1%3Arevision-2%3Acustomer-1%3Atenant-1&sourceQuery=observability'
     render(<MemoryRouter initialEntries={[`/app/intelligence${search}`]}><Routes><Route path="/app/intelligence" element={<><IntelligenceHub /><GraphHistoryProof /></>} /></Routes></MemoryRouter>)
-    await userEvent.click(screen.getByRole('button', { name: 'Inspect recorded lineage · Customer website' }))
+    const sources = within(screen.getByRole('tabpanel', { name: 'Sources' }))
+    await userEvent.click(sources.getByRole('button', { name: 'Inspect recorded lineage · Customer website' }))
     expect(screen.getByRole('dialog')).toHaveTextContent('Website discusses observability.')
-    await userEvent.click(screen.getByRole('button', { name: 'Back to Sources' }))
-    await userEvent.click(screen.getAllByRole('button', { name: 'Open exact source and evidence' })[0])
-    await userEvent.click(screen.getByRole('button', { name: 'Source details' }))
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Back to Sources' }))
+    await userEvent.click(sources.getAllByRole('button', { name: 'Open exact source and evidence' })[0])
+    await userEvent.click(sources.getByRole('button', { name: 'Source details' }))
     expect(screen.getByRole('dialog')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'History back' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Inspect recorded lineage · Customer website' }))
+    await userEvent.click(sources.getByRole('button', { name: 'Inspect recorded lineage · Customer website' }))
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 

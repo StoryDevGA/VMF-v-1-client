@@ -62,7 +62,11 @@ export function ScopedStructure({ scope, session, canUpdate, search, setSearch, 
     ? readUnderstandingCatalogue(rendererRead.currentData, bootstrapRead.currentData, scope) : null
   const revisionChecking = rendererRead.isLoading || rendererRead.isFetching || bootstrapRead.isLoading || bootstrapRead.isFetching
   const continuity = !revisionChecking && getSessionRevision() === session ? readRevisionContinuity(availabilityCatalogue) : null
-  const requestedKey = search.get('section') || catalogue?.sections[0]?.sectionKey || ''
+  const defaultSectionKey = useRef('')
+  const requestedKey = search.get('section') || (catalogue ? catalogue.sections[0]?.sectionKey || '' : defaultSectionKey.current)
+  useLayoutEffect(() => {
+    if (catalogue) defaultSectionKey.current = catalogue.sections[0]?.sectionKey || ''
+  }, [catalogue])
   const selected = catalogue?.sections.find(row => row.sectionKey === requestedKey)
   const sectionRead = useGetRuntimeStateSectionSummaryQuery({ ...readArgs, sectionKey: selected?.nativeKey || '' }, { skip: skip || !selected, refetchOnMountOrArgChange: true })
   const loading = [rendererRead, bootstrapRead, sectionRead].some(read => read.isLoading || read.isFetching)

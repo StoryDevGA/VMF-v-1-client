@@ -14,6 +14,7 @@ import {
   MdRefresh,
   MdVisibility,
 } from 'react-icons/md'
+import { Link } from '../../components/Link'
 import { Button, ButtonGroup } from '../../components/Button'
 import { Dialog } from '../../components/Dialog'
 import { ErrorSupportPanel } from '../../components/ErrorSupportPanel'
@@ -21,6 +22,7 @@ import { Spinner } from '../../components/Spinner'
 import { Status } from '../../components/Status'
 import { TabView } from '../../components/TabView'
 import { Textarea } from '../../components/Textarea'
+import { Select } from '../../components/Select'
 import { useToaster } from '../../components/Toaster'
 import { useTenantContext } from '../../hooks/useTenantContext.js'
 import { getSessionRevision, subscribeToSession } from '../../utils/tokenStorage.js'
@@ -735,7 +737,15 @@ const readinessNextAction = (value) => {
   }
   return action
 }
-const readinessSectionStatus = (section) => {
+const readinessSectionStatus = (section, sourceAssertionsOnly = false) => {
+  if (sourceAssertionsOnly) {
+    const labels = {
+      SOURCE_ASSERTION_CONTEXT: 'Retained source quotations; independent verification is not established.',
+      REQUEST_CONTEXT: 'The confirmed request; no new customer facts.',
+      RECORDED_LIMITATIONS: 'Recorded limitations and unknowns; no new customer facts.',
+    }
+    if (labels[section.status]) return labels[section.status]
+  }
   if (['OMITTED', 'OPTIONAL', 'OPTIONAL_OMITTED'].includes(section.status) && section.required === false) {
     return 'Optional; omitted as permitted by the selected schema.'
   }
@@ -746,6 +756,7 @@ const readinessSectionStatus = (section) => {
 }
 
 export function EvidenceReadiness({ evidence, currentSnapshot }) {
+  const sourceAssertionsOnly = evidence.mode === 'NATIVE_SOURCE_ASSERTIONS' && evidence.draftingBasis === 'SOURCE_PRESENTED_ONLY'
   const snapshot = currentSnapshot || evidence.snapshotReadiness
   const receiptHash = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) ? value : ''
   const contractVersion = ['evidence-to-draft.v2', 'evidence-to-meaning.v1'].includes(evidence.contractVersion)
@@ -779,16 +790,19 @@ export function EvidenceReadiness({ evidence, currentSnapshot }) {
         {currentSnapshotHash ? <div><dt>Current diagnostic snapshot hash</dt><dd>{currentSnapshotHash}</dd></div> : null}
       </dl>
     </details> : null}
-    {readyToDraft ? <p>Ready to Draft. The saved evidence handoff supports drafting. ARL meaning review is still required.</p> : null}
+    {readyToDraft ? <p>{sourceAssertionsOnly
+      ? 'Ready for source-attributed drafting using retained quotations and recorded limitations. This does not establish the business claims. Draft and ARL review are still required.'
+      : 'Ready to Draft. The saved evidence handoff supports drafting. ARL meaning review is still required.'}</p> : null}
     <p>{needsClarification
       ? 'Clarification is required before draft generation. Confirming a request does not establish sufficient evidence.'
+      : sourceAssertionsOnly ? 'The proposed section use is bound to the retained source material. Unknown business facts remain unknown.'
       : 'Supporting evidence is available for the selected sections. Draft review is still required.'}</p>
     {needsClarification && !sections.length ? <p>Output section support has not been assessed.</p> : null}
     {sections.length ? <ul>{sections.map((section, index) => <li key={`${section.targetSectionKey || 'section'}-${index}`}>
       <strong>{section.heading || 'Selected section'}</strong>{' — '}
       {needsClarification && !sectionDeficit
         ? 'Section sufficiency has not been assessed.'
-        : readinessSectionStatus(section)}
+        : readinessSectionStatus(section, sourceAssertionsOnly)}
       {sectionDeficit && section.status !== 'SUPPORTED' && !['OMITTED', 'OPTIONAL', 'OPTIONAL_OMITTED'].includes(section.status) && !questions.length
         ? <p>Which current customer evidence supports this section, and where are its source, validation and proof requirements recorded?</p> : null}
     </li>)}</ul> : null}
@@ -831,6 +845,94 @@ export function EvidenceReadiness({ evidence, currentSnapshot }) {
     {needsClarification ? <p>{sectionDeficit
       ? 'Review the governed evidence and its source records, then re-resolve this request. Required sections must be supported; optional omissions follow the selected schema.'
       : evidenceReadinessReview(evidence)}</p> : null}
+  </section>
+}
+
+function isSourceProposalDisplayable(proposal) {
+  const version2 = proposal?.contractVersion === 'native-source-assertion-draft-proposal.v2'
+  const supported = (version2 || proposal?.contractVersion === 'native-source-assertion-draft-proposal.v1')
+    && proposal.draftingUse === 'SOURCE_ASSERTIONS_ONLY_NOT_SOURCE_VERIFICATION'
+    && ['PROPOSED', 'CONFIRMED'].includes(proposal.status)
+    && Array.isArray(proposal.assertions) && Array.isArray(proposal.sections)
+    && Array.isArray(proposal.omissions) && Array.isArray(proposal.sourceRelationshipReviews)
+  if (!supported || !version2) return supported
+  const references = new Set(proposal.assertions.map(row => row?.evidenceReference))
+  if (!references.size || [...references].some(reference => typeof reference !== 'string' || !reference.trim())) return false
+  let totalBytes = 0
+  return proposal.sections.some(section => section?.representation === 'SOURCE_ASSERTIONS') && proposal.sections.every(section => {
+    if (!section || typeof section.narrative !== 'string' || !Array.isArray(section.evidenceReferences)
+      || !section.narrative.isWellFormed() || typeof section.targetSectionKey !== 'string' || !section.targetSectionKey.trim()
+      || typeof section.heading !== 'string' || !section.heading.trim()
+      || new Set(section.evidenceReferences).size !== section.evidenceReferences.length
+      || section.evidenceReferences.some(reference => !references.has(reference))) return false
+    if (section.representation === 'SOURCE_ASSERTIONS') {
+      const bytes = new TextEncoder().encode(section.narrative).length
+      totalBytes += bytes
+      return section.requestUse === null && section.narrative.trim().length > 0
+        && bytes <= 600 && totalBytes <= 1200 && section.evidenceReferences.length > 0
+    }
+    if (section.narrative !== '' || section.evidenceReferences.length !== 0) return false
+    return section.representation === 'REQUEST_CONTEXT' ? ['PURPOSE', 'FOLLOW_UP'].includes(section.requestUse)
+      : section.representation === 'RECORDED_LIMITATIONS' && section.requestUse === null
+  })
+}
+
+function SourceAssertionProposal({ proposal, required }) {
+  if (!proposal && !required) return null
+  if (!isSourceProposalDisplayable(proposal)) {
+    return <p role="status">The source-use proposal could not be displayed. Reopen the plan before confirming its use.</p>
+  }
+  const quotationLabels = new Map(proposal.assertions.map((item, index) => [item.evidenceReference, `Quotation ${index + 1}`]))
+  const quotationLabel = reference => quotationLabels.get(reference) || 'Unresolved quotation reference'
+  const version2 = proposal.contractVersion === 'native-source-assertion-draft-proposal.v2'
+  const representationLabel = section => version2 && section.representation === 'REQUEST_CONTEXT'
+    ? section.requestUse === 'PURPOSE' ? 'Confirmed purpose' : 'Source follow-up questions'
+    : ({
+    SOURCE_ASSERTIONS: 'Retained source quotations',
+    REQUEST_CONTEXT: 'Your confirmed request',
+    RECORDED_LIMITATIONS: 'Recorded limitations and unknowns',
+  }[section.representation] || 'Unrecognised source use')
+  return <section aria-label="Source statements proposed for drafting">
+    <h4>{proposal.status === 'CONFIRMED' ? 'Confirmed drafting use' : 'Source statements proposed for drafting'}</h4>
+    <p>These are attributed source statements, not independently verified business facts. Confirming the plan records their use in this draft; it does not verify the sources or change the locked evidence.</p>
+    {version2 ? <p>The summaries below are proposed interpretations of retained quotations. Check their wording against those quotations before confirming. Neither citation checks nor confirmation prove that an interpretation is faithful.</p> : null}
+    <ul>{proposal.sections.map(section => <li key={section.targetSectionKey}>
+      <strong>{readinessText(section.heading)}</strong>{' — '}{representationLabel(section)}
+      {version2 && section.representation === 'SOURCE_ASSERTIONS' ? <>
+        <p><strong>{proposal.status === 'CONFIRMED' ? 'Confirmed for drafting: source-grounded interpretation' : 'Proposed source-grounded interpretation'}</strong></p>
+        <p>{section.narrative}</p>
+      </> : null}
+      {Array.isArray(section.evidenceReferences) && section.evidenceReferences.length
+        ? <p>{section.evidenceReferences.map(quotationLabel).join(', ')}</p> : null}
+    </li>)}</ul>
+    <details>
+      <summary>Retained quotations ({proposal.assertions.length})</summary>
+      <ol>{proposal.assertions.map((assertion, index) => <li key={assertion.evidenceReference}>
+        <strong>Quotation {index + 1}: {readinessText(assertion.sourceLabel)}</strong>
+        <blockquote>{typeof assertion.exactExcerpt === 'string' ? assertion.exactExcerpt : ''}</blockquote>
+        <p>Source: {readinessText(assertion.sourceUrl)}</p>
+        <p>Captured: {readinessText(assertion.capture?.capturedAt) || 'Not recorded'}. Capture time does not establish when the business statement was effective.</p>
+        {readinessText(assertion.review?.rationale) ? <p>Recorded acceptance: {assertion.review.rationale}</p> : null}
+        {Array.isArray(assertion.unknowns) && assertion.unknowns.length ? <p>Unknown or not recorded: {assertion.unknowns.map(readinessText).filter(Boolean).join('; ')}.</p> : null}
+        {Array.isArray(assertion.restrictions) && assertion.restrictions.length ? <p>Restrictions: {assertion.restrictions.map(readinessText).filter(Boolean).join('; ')}.</p> : null}
+      </li>)}</ol>
+    </details>
+    {proposal.omissions.length ? <div>
+      <h5>Material not selected for this draft</h5>
+      <ul>{proposal.omissions.map(omission => <li key={omission.evidenceReference}>
+        {quotationLabel(omission.evidenceReference)}{' — '}{omission.reason === 'SOURCE_METADATA_ONLY'
+          ? 'Source metadata only' : omission.reason === 'NOT_SELECTED_FOR_REQUEST' ? 'Not selected for this request' : 'Omission reason not recognised'}
+      </li>)}</ul>
+    </div> : null}
+    {proposal.sourceRelationshipReviews.length ? <details>
+      <summary>Recorded source-pair decisions</summary>
+      <ul>{proposal.sourceRelationshipReviews.map(review => <li key={review.contradictionId}>
+        <p>{Array.isArray(review.evidenceReferences) ? review.evidenceReferences.map(quotationLabel).join(' / ') : 'Pair references not recorded'}{' — '}{formatRuntimeTokenLabel(review.reviewStatus, 'Not recorded')}</p>
+        <p>{readinessText(review.limitation)}</p>
+        <p>Business comparison dimensions: {Object.entries(review.businessDimensions || {}).map(([key, value]) => `${formatRuntimeTokenLabel(key)}: ${formatRuntimeTokenLabel(value)}`).join('; ')}.</p>
+      </li>)}</ul>
+    </details> : null}
+    <p>Missing business scope, effective dates, independent verification and proof remain unknown. Source disagreements must remain visible as limitations.</p>
   </section>
 }
 
@@ -908,6 +1010,7 @@ function CustomerOutcomeStudioWorkspace() {
   )
   const activeSession = activeSessionFrom(studio)
   const queriedSessionId = explicitSessionSelected ? explicitSessionId : sessionIdOf(activeSession)
+  const executionScopeKey = `${planningScopeKey}:${queriedSessionId}`
   const sessionQuery = useGetRuntimeOutcomeSessionQuery(
     { ...runtimeScope, sessionId: queriedSessionId },
     { skip: !runtimeScopeReady || !queriedSessionId },
@@ -919,6 +1022,9 @@ function CustomerOutcomeStudioWorkspace() {
   const session = explicitSessionSelected ? (selectedSessionVerified ? exactSelectedSession : null)
     : payload(sessionQuery.data) || activeSession
   const activeSessionId = explicitSessionSelected ? (selectedSessionVerified ? explicitSessionId : '') : queriedSessionId
+  const executionScopeRef = useRef(executionScopeKey)
+  executionScopeRef.current = executionScopeKey
+  useEffect(() => () => { executionScopeRef.current = null }, [])
 
   const [generateResponse] = useGenerateRuntimeOutcomeResponseMutation()
   const [submitMessage, submitState] = useSubmitRuntimeOutcomeMessageMutation()
@@ -990,6 +1096,10 @@ function CustomerOutcomeStudioWorkspace() {
   const conversationEnabled = studio?.conversation?.enabled === true && isSessionInformationCurrent
   const revisionMode = Boolean(selectedDraftRow && !planning)
   const planningBlocked = token(planning?.status) === 'BLOCKED'
+  const sourceProposal = planning?.plan?.nativeSourceProposal || planning?.nativeSourceProposal
+  const sourceProposalRequired = Boolean(sourceProposal)
+    || (planning?.plan?.evidenceToMeaning || planning?.evidenceToMeaning)?.mode === 'NATIVE_SOURCE_ASSERTIONS'
+  const sourceProposalUnavailable = sourceProposalRequired && !isSourceProposalDisplayable(sourceProposal)
   const clarificationPassed = Boolean(exactClarificationReceipt({
     planning,
     session,
@@ -1125,6 +1235,7 @@ function CustomerOutcomeStudioWorkspace() {
 
   const handlePlanStep = async (action = 'ANSWER', savedPlanBinding = null) => {
     if (planningBusyRef.current || !runtimeScopeReady || sessionSelectionBlocked) return
+    if (action === 'CONFIRM' && sourceProposalUnavailable) return
     if (planningBlocked && (action !== 'ANSWER' || !planningOriginalRequest)) return
     const sequence = ++planningSequence.current
     const scopeKey = planningScopeKey
@@ -1292,6 +1403,9 @@ function CustomerOutcomeStudioWorkspace() {
     const messageId = idOf(message, ['messageId', 'id', '_id'])
     if (!activeSessionId || !messageId || generationBlockedReason) return
     const operationKey = `generate:${messageId}`
+    const scopeKey = executionScopeKey
+    const revision = sessionRevision
+    const stillCurrent = () => executionScopeRef.current === scopeKey && getSessionRevision() === revision
     setBusy(operationKey)
     try {
       await generateResponse({
@@ -1300,9 +1414,17 @@ function CustomerOutcomeStudioWorkspace() {
         messageId,
         body: { allowReadyWithGaps: true },
       }).unwrap()
+      if (!stillCurrent()) return
       await refreshAfterMutation('Outcome Studio draft generated.')
     } catch (error) {
-      notify('Outcome Studio action failed', failureMessage(error), 'error')
+      if (stillCurrent()) {
+        notify('Outcome Studio action failed', failureMessage(error), 'error')
+        try {
+          await refetchAll(sessionQuery.refetch)
+        } catch {
+          if (stillCurrent()) notify('Outcome Studio session unavailable', 'The session could not be reloaded. Reload the page to check its saved status.', 'warning')
+        }
+      }
     } finally {
       setBusy(operationKey, false)
     }
@@ -1472,7 +1594,7 @@ function CustomerOutcomeStudioWorkspace() {
 
   const renderDraftPreviewBody = (preview) => (
     String(preview?.markdown || '').trim()
-      ? <div className="outcome-studio-workspace__preview-body outcome-studio-workspace__preview-body--markdown">{renderSafeMarkdown(preview.markdown)}</div>
+      ? <div className="outcome-studio-workspace__preview-body outcome-studio-workspace__preview-body--markdown">{renderSafeMarkdown(preview.markdown, { headingOffset: preview.markdownHeadingOffset === 0 ? 0 : 3, sourceQuoteFormat: preview.sourceQuoteFormat })}</div>
       : preview?.sections?.length
         ? <div className="outcome-studio-workspace__preview-body">{preview.sections.map((section) => <section key={section.key || section.label}><h4>{section.label}</h4><p>{section.body}</p></section>)}</div>
         : <Status variant="neutral" size="sm">Preview content is not available for this version.</Status>
@@ -1842,6 +1964,7 @@ function CustomerOutcomeStudioWorkspace() {
                     {planning.intent && typeof planning.intent === 'object' ? <dl>{planningIntentSummary(planning.intent).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{formatPlanningIntentValue(value)}</dd></div>)}</dl> : null}
                     {planning.plan ? <p>Plan version {planning.plan.planVersion}. Clarification receipt recorded.</p> : null}
                     {(planning.plan?.evidenceToMeaning || planning.evidenceToMeaning) ? <EvidenceReadiness evidence={planning.plan?.evidenceToMeaning || planning.evidenceToMeaning} currentSnapshot={planning.plan?.currentSnapshotReadiness} /> : null}
+                    <SourceAssertionProposal proposal={sourceProposal} required={sourceProposalRequired} />
                     {planning.status === 'SAVED' && token(planning.execution?.status) === 'BLOCKED' ? <p>{preciseGenerationBlocker({ clarificationPassed, informationCurrent: isSessionInformationCurrent, planning, readiness: dedicatedReadiness, studio })}</p> : null}
                   </div>
                   <ButtonGroup><Button variant="outline" disabled={planningBusy || sessionSelectionBlocked} onClick={() => { planningSequence.current += 1; setPlanning(null); setSelectedDraftId(''); setPrompt(planningBlocked ? planningOriginalRequest : ''); setPlanningOriginalRequest(''); setComposerError(''); setUncertainPrompt('') }}>{planningBlocked ? 'Start a revised request' : 'New request'}</Button>
@@ -1874,7 +1997,7 @@ function CustomerOutcomeStudioWorkspace() {
                     disabled={
                       sessionSelectionBlocked || !runtimeScopeReady || (revisionMode
                         ? !prompt.trim() || !conversationEnabled || normalizeRequestText(uncertainPrompt) === normalizeRequestText(prompt)
-                        : planning?.status === 'CONFIRMATION_REQUIRED' ? Boolean(prompt.trim()) : !prompt.trim())
+                        : planning?.status === 'CONFIRMATION_REQUIRED' ? Boolean(prompt.trim()) || sourceProposalUnavailable : !prompt.trim())
                     }
                     leftIcon={<MdPlayArrow aria-hidden="true" />}
                     onClick={revisionMode ? handleSubmit : () => handlePlanStep(planning?.status === 'CONFIRMATION_REQUIRED' ? 'CONFIRM' : planning?.status === 'SAVED' ? 'RE_RESOLVE' : 'ANSWER')}
@@ -2040,7 +2163,7 @@ function CustomerOutcomeStudioWorkspace() {
                     aria-label="Approved output views"
                   >
                     <TabView.Tab label="Content">
-                      {previewError ? <Status variant="error" size="sm" showIcon>{previewFailureMessage(previewError)}</Status> : String(selectedPreview?.markdown || '').trim() ? <div className="outcome-studio-workspace__preview-body outcome-studio-workspace__preview-body--markdown">{renderSafeMarkdown(selectedPreview.markdown)}</div> : selectedPreview?.sections?.length ? <div className="outcome-studio-workspace__preview-body">{selectedPreview.sections.map((section) => <section key={section.key || section.label}><h4>{section.label}</h4><p>{section.body}</p></section>)}</div> : selectedAssetDetail ? <Status variant="neutral" size="sm">Preview content is not available for this version.</Status> : null}
+                      {previewError ? <Status variant="error" size="sm" showIcon>{previewFailureMessage(previewError)}</Status> : String(selectedPreview?.markdown || '').trim() ? <div className="outcome-studio-workspace__preview-body outcome-studio-workspace__preview-body--markdown">{renderSafeMarkdown(selectedPreview.markdown, { headingOffset: selectedPreview.markdownHeadingOffset === 0 ? 0 : 3, sourceQuoteFormat: selectedPreview.sourceQuoteFormat })}</div> : selectedPreview?.sections?.length ? <div className="outcome-studio-workspace__preview-body">{selectedPreview.sections.map((section) => <section key={section.key || section.label}><h4>{section.label}</h4><p>{section.body}</p></section>)}</div> : selectedAssetDetail ? <Status variant="neutral" size="sm">Preview content is not available for this version.</Status> : null}
                     </TabView.Tab>
                     <TabView.Tab label="Governance">
                       {renderApprovedAssetGovernanceView()}

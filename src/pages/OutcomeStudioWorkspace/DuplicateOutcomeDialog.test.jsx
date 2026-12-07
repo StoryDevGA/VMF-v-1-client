@@ -142,3 +142,12 @@ describe('governed duplicate confirmation and recovery', () => {
     expect(screen.queryByRole('button', { name: 'Confirm duplicate' })).not.toBeInTheDocument(); expect(mocks.create).not.toHaveBeenCalled()
   })
 })
+
+it('preserves explicit document headings in the saved successor content comparison', async () => {
+  mocks.compare.mockImplementation(() => resolved({ ...comparison(), to: { ...comparison().to, markdown: '# Saved document\n\n## Exact section\n\n> “Source\\.”', markdownHeadingOffset: 0, sourceQuoteFormat: 'COMMONMARK_LITERAL_V1' } }))
+  mount(); await prepare()
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm duplicate' }))
+  expect(await screen.findByRole('heading', { name: 'Saved document', level: 1 })).toBeInTheDocument()
+  expect(screen.getByRole('heading', { name: 'Exact section', level: 2 })).toBeInTheDocument()
+  expect(screen.getByText('“Source.”').tagName).toBe('BLOCKQUOTE')
+})

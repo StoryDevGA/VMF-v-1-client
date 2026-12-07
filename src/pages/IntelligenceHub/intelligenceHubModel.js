@@ -217,7 +217,7 @@ export const getRecordedCustomerOriginal = (source, scope) => {
     || binding.sourceId !== source.sourceId || binding.sourceContentHash !== report.originalByteHash
     || binding.sourceLocator !== (source.sourceRef ?? source.url ?? source.fileRef ?? source.fileName)
     || policy?.policyId !== 'FS-006' || policy.policyVersion !== '0.2' || policy.retentionDays !== 30
-    || policy.effectiveEnvironment !== 'DEVELOPMENT_TEST' || policy.nativeResearch !== undefined || !sourceEvidenceHash(policy.policyHash)
+    || policy.effectiveEnvironment !== 'DEVELOPMENT_TEST' || policy.nativeResearch !== undefined || policy.webResearch !== undefined || !sourceEvidenceHash(policy.policyHash)
     || policy.customerSuppliedResearch?.amendment !== 'SS-058-AM02'
     || !sameRecordedValue(policy.customerSuppliedResearch.provenance, report)
     || report.delivery && (report.delivery.authorization.scope.customerId !== scope.customerId
@@ -227,6 +227,7 @@ export const getRecordedCustomerOriginal = (source, scope) => {
 
 export const getRecordedNativeOriginal = (source, scope) => {
   const capture = getRecordedSourceCapture(source, scope?.stateVersion), ref = source?.originalContentRef
+  if (!ref || !sameRecordedValue(ref, ref)) return null
   const binding = ref?.binding, native = ref?.policy?.nativeResearch, grant = native?.grant
   if (!capture || !scope?.customerId || !scope?.tenantId || !scope?.runtimeInstanceId
     || ref?.contractVersion !== 'evidence-original-reference.v1' || ref.inputKind !== 'PUBLIC_URL'
@@ -237,8 +238,23 @@ export const getRecordedNativeOriginal = (source, scope) => {
     || binding.sourceId !== source.sourceId || binding.sourceContentHash !== capture.originalContentHash
     || binding.sourceLocator !== (source.sourceRef || source.url) || ref.policy.policyId !== 'FS-006'
     || ref.policy.policyVersion !== '0.2' || ref.policy.retentionDays !== 30
-    || ref.policy.effectiveEnvironment !== 'DEVELOPMENT_TEST' || !sourceEvidenceHash(ref.policy.policyHash)
-    || grant?.kind !== 'PUBLISHER_TERMS' || grant.decision !== 'ALLOWED' || grant.legalStatus !== 'CONFIRMED'
+    || ref.policy.effectiveEnvironment !== 'DEVELOPMENT_TEST' || ref.policy.customerSuppliedResearch !== undefined
+    || !sourceEvidenceHash(ref.policy.policyHash)) return null
+  const web = ref.policy.webResearch
+  if (web !== undefined) {
+    const access = web?.access, text = (value, max) => value === null || typeof value === 'string' && value.trim().length > 0 && value.length <= max
+    if (native !== undefined || !web || !web.runId || !web.attemptId
+      || Object.keys(web).sort().join() !== 'access,attemptId,capture,captureAuditId,runId'
+      || web.runId !== capture.captureReceipt.runId || web.attemptId !== capture.captureReceipt.attemptId
+      || capture.captureReceipt.operation !== 'WEBSITE_DECODED_TEXT_CAPTURE'
+      || !/^[a-f0-9]{24}$/.test(web.captureAuditId || '') || !sameRecordedValue(web.capture, capture)
+      || ref.policy.effectiveDate !== '2026-11-19' || !access
+      || Object.keys(access).sort().join() !== 'attribution,licence,observed,reference'
+      || access.observed !== 'PUBLIC_ACCESS' || !['UNKNOWN', 'OGL_3_0'].includes(access.licence)
+      || !text(access.reference, 2000) || !text(access.attribution, 1000)) return null
+    return ref
+  }
+  if (grant?.kind !== 'PUBLISHER_TERMS' || grant.decision !== 'ALLOWED' || grant.legalStatus !== 'CONFIRMED'
     || !grant.retentionAllowed || grant.url !== binding.sourceLocator
     || grant.scope?.customerId !== scope.customerId || grant.scope?.tenantId !== scope.tenantId
     || !grant.attribution?.statement || !grant.attribution?.publisher
@@ -255,8 +271,9 @@ export const getRecordedOriginalRead = (response, source, scope) => {
   if (!ref || data?.availability !== 'AVAILABLE_DEV_TEST' || data.observedStateVersion !== scope.stateVersion
     || !sameRecordedValue(data.originalContentRef, ref)
     || !/^[a-f0-9]{24}$/.test(data.auditId || '')) return null
-  if (ref.policy.nativeResearch && (typeof data.capturedText !== 'string'
-    || data.capturedText.length !== ref.policy.nativeResearch.capture.textLength || data.capturedText.length > 80000)) return null
+  const capture = (ref.policy.nativeResearch || ref.policy.webResearch)?.capture
+  if (capture && (typeof data.capturedText !== 'string'
+    || data.capturedText.length !== capture.textLength || data.capturedText.length > 80000)) return null
   return data
 }
 
@@ -295,7 +312,7 @@ export const getRecordedEvidenceSupport = (item, source, stateVersion) => {
     || typeof support.exactExcerpt !== 'string' || !support.exactExcerpt.trim()
     || support.exactExcerpt.length !== support.end - support.start
     || support.supportStatus !== 'EXACT_CAPTURE_SPAN_VERIFIED' || support.epistemicType !== 'SOURCE_ASSERTION'
-    || support.statementOrigin !== 'DETERMINISTIC_EXTRACTOR_NORMALIZATION'
+    || !['DETERMINISTIC_EXTRACTOR_NORMALIZATION', 'MODEL_SELECTED_EXACT_SOURCE_PASSAGE'].includes(support.statementOrigin)
     || !Array.isArray(support.restrictions) || support.restrictions.length !== 2
     || support.restrictions[0] !== 'EXTRACTED_TEXT_COORDINATES_ONLY'
     || support.restrictions[1] !== 'SOURCE_ASSERTION_NOT_INDEPENDENTLY_VERIFIED') return null
