@@ -647,6 +647,54 @@ describe('SuperAdminFrameworkPackageEditor', () => {
     expect(screen.getByText(/existing drafts keep their current display/i)).toBeInTheDocument()
   })
 
+  it.each(['DRAFT', 'VALIDATED', 'ACTIVE'])('keeps a restricted %s registration read-only while displaying its exact persisted manifest', async status => {
+    const user = userEvent.setup()
+    paramsMock = { packageId: 'pkg-live-2' }
+    frameworkPackageQueryMock = buildLoadedPackage()
+    const persisted = frameworkPackageQueryMock.data.data
+    persisted.status = status
+    persisted.isLocked = true
+    persisted.am02Registration = { manifest: { packageKey: 'restricted-preview', savePolicy: { draftStatus: 'PENDING_HUMAN_REVIEW' } }, manifestHash: 'retained-manifest-hash' }
+    const view = render(<SuperAdminFrameworkPackageEditor />)
+    expect(screen.getByText('Restricted Read Only')).toBeInTheDocument()
+    for (const label of [/clone package/i, /validate package/i, /^activate package$/i]) {
+      const button = screen.queryByRole('button', { name: label })
+      if (button) expect(button).toBeDisabled()
+    }
+    await user.click(screen.getByRole('tab', { name: /^package identity$/i }))
+    expect(screen.getByRole('textbox', { name: /^package name$/i })).toBeDisabled()
+    expect(view.container.querySelector('button[type="submit"]')).toBeDisabled()
+    fireEvent.submit(view.container.querySelector('form'))
+    await user.click(screen.getByRole('tab', { name: /^access$/i }))
+    expect(screen.getByRole('combobox', { name: /visibility/i })).toBeDisabled()
+    await user.click(screen.getByRole('tab', { name: /^ui contract$/i }))
+    expect(screen.queryByRole('button', { name: /check display compatibility/i })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('tab', { name: /^integrity$/i }))
+    expect(screen.getByRole('button', { name: /re-run checkpoint/i })).toBeDisabled()
+    await user.click(screen.getByRole('tab', { name: /^runtime validation$/i }))
+    expect(screen.getByRole('button', { name: /run mutation probe/i })).toBeDisabled()
+    await user.click(screen.getByRole('tab', { name: /^json \/ diff$/i }))
+    expect(JSON.parse(screen.getByLabelText('Framework package JSON preview').textContent)).toEqual(persisted)
+    for (const mutation of [createFrameworkPackageMock, cloneFrameworkPackageMock, updateFrameworkPackageMock,
+      updateFrameworkPackageSafeMetadataMock, runFrameworkPackageCheckpointMock, validateFrameworkPackageMock,
+      activateFrameworkPackageMock, validateRuntimeOperationMock, applyFrameworkPackageDisplayRevisionMock]) {
+      expect(mutation).not.toHaveBeenCalled()
+    }
+  })
+
+  it('refuses a direct clone URL for a restricted registration', async () => {
+    searchParamsMock = new URLSearchParams('cloneFrom=pkg-live-2')
+    frameworkPackageQueryMock = buildLoadedPackage()
+    frameworkPackageQueryMock.data.data.status = 'VALIDATED'
+    frameworkPackageQueryMock.data.data.am02Registration = { manifestHash: 'retained-manifest-hash' }
+    const view = render(<SuperAdminFrameworkPackageEditor />)
+    expect(screen.getByText('This dedicated preview registration cannot be cloned.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /save clone/i })).toBeDisabled()
+    fireEvent.submit(view.container.querySelector('form'))
+    expect(cloneFrameworkPackageMock).not.toHaveBeenCalled()
+    expect(createFrameworkPackageMock).not.toHaveBeenCalled()
+  })
+
   it('clones a loaded package through the clone endpoint allowlist', async () => {
     const user = userEvent.setup()
     searchParamsMock = new URLSearchParams('cloneFrom=pkg-live-2')

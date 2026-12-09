@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { RouterProvider, createMemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, RouterProvider, createMemoryRouter, useLocation } from 'react-router-dom'
 import { Provider } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
 import { ToasterProvider } from '../../components/Toaster'
@@ -93,6 +93,48 @@ vi.mock('../../pages/Dashboard', () => ({
 
 import { router } from '../index'
 import { LoadingFallback } from '../LoadingFallback.jsx'
+
+describe('archived draft bookmark compatibility', () => {
+  function Destination() {
+    const location = useLocation()
+    return <h1>{location.pathname}{location.search}</h1>
+  }
+  const findRoute = (routes, path) => {
+    for (const route of routes) {
+      if (route.path === path) return route
+      const child = findRoute(route.children || [], path)
+      if (child) return child
+    }
+  }
+
+  it.each([
+    ['outcome-studio/am02-preview', 'archived-excerpts'],
+    ['outcome-studio/am02-handoff', 'website-analysis'],
+    ['website-analysis', 'website-analysis'],
+  ])('redirects %s to the same saved variant in Outcome Studio', async (suffix, draft) => {
+    const route = findRoute(router.routes, `runtime/:runtimeInstanceId/${suffix}`)
+    const key = 'ss060-am02-0123456789abcdef01234567'
+    // Exercise the real redirect element; entitlement behavior is covered separately below.
+    render(<MemoryRouter initialEntries={[`/app/runtime/${key}/${suffix}`]}>
+      <Routes>
+        <Route path={`/app/runtime/:runtimeInstanceId/${suffix}`} element={route.element.props.children} />
+        <Route path="/app/runtime/:runtimeInstanceId/outcome-studio" element={<Destination />} />
+      </Routes>
+    </MemoryRouter>)
+    expect(await screen.findByRole('heading')).toHaveTextContent(`/app/runtime/${key}/outcome-studio?draft=${draft}`)
+  })
+
+  it('refuses a non-reserved Runtime without mounting ordinary Outcome Studio', () => {
+    const route = findRoute(router.routes, 'runtime/:runtimeInstanceId/outcome-studio/am02-preview')
+    const testRouter = createMemoryRouter([
+      { path: '/app/runtime/:runtimeInstanceId/outcome-studio/am02-preview', element: route.element.props.children },
+      { path: '/app/runtime/:runtimeInstanceId/outcome-studio', element: <h1>Must not mount</h1> },
+    ], { initialEntries: ['/app/runtime/ordinary-runtime/outcome-studio/am02-preview'] })
+    render(<RouterProvider router={testRouter} />)
+    expect(screen.getByRole('alert')).toHaveTextContent('The preview is unavailable for this workspace.')
+    expect(screen.queryByRole('heading', { name: 'Must not mount' })).not.toBeInTheDocument()
+  })
+})
 
 const ROUTE_TEST_TIMEOUT = 15000
 

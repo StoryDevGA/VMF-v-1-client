@@ -15,7 +15,7 @@ import { Navigate, createBrowserRouter } from 'react-router-dom'
 import { ProtectedRoute } from '../components/ProtectedRoute'
 import { CustomerTierRoute } from '../components/CustomerTierRoute'
 import { isSuperAdminRuntimeControlEnabled } from '../constants/superAdminNavigation.js'
-import { CustomerAppGuard, RootLayout } from './RouterLayouts.jsx'
+import { CustomerAppGuard, LegacyArchivedDraftRedirect, RootLayout } from './RouterLayouts.jsx'
 import './router.css'
 
 /* ------------------------------------------------------------------ */
@@ -306,6 +306,30 @@ export const router = createBrowserRouter([
                 element: (
                   <CustomerTierRoute requiredTier="CORE">
                     <OutcomeStudioWorkspace />
+                  </CustomerTierRoute>
+                ),
+              },
+              {
+                path: 'runtime/:runtimeInstanceId/outcome-studio/am02-preview',
+                element: (
+                  <CustomerTierRoute requiredTier="CORE">
+                    <LegacyArchivedDraftRedirect draft="archived-excerpts" />
+                  </CustomerTierRoute>
+                ),
+              },
+              {
+                path: 'runtime/:runtimeInstanceId/website-analysis',
+                element: (
+                  <CustomerTierRoute requiredTier="CORE">
+                    <LegacyArchivedDraftRedirect draft="website-analysis" />
+                  </CustomerTierRoute>
+                ),
+              },
+              {
+                path: 'runtime/:runtimeInstanceId/outcome-studio/am02-handoff',
+                element: (
+                  <CustomerTierRoute requiredTier="CORE">
+                    <LegacyArchivedDraftRedirect draft="website-analysis" />
                   </CustomerTierRoute>
                 ),
               },

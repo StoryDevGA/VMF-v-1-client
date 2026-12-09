@@ -1483,6 +1483,7 @@ function SuperAdminFrameworkPackageEditor() {
   const supportedFrameworkKeys = buildFrameworkRegistryAllowedKeys(registryRows)
   const existingPackages = useMemo(() => packageListResponse?.data ?? [], [packageListResponse?.data])
   const loadedPackage = packageResponse?.data ?? null
+  const restrictedRegistration = Boolean(loadedPackage?.am02Registration)
   const packageAppError = packageError ? normalizeError(packageError) : null
   const dependencyAppError = dependencyError ? normalizeError(dependencyError) : null
   const integrityAppError = integrityError ? normalizeError(integrityError) : null
@@ -1748,18 +1749,18 @@ function SuperAdminFrameworkPackageEditor() {
   const activePackageLocked = isEditMode && form.status === FRAMEWORK_PACKAGE_STATUSES.ACTIVE
   const validatedStructureLocked = isEditMode && form.status === FRAMEWORK_PACKAGE_STATUSES.VALIDATED
   const deprecatedPackageLocked = isEditMode && form.status === FRAMEWORK_PACKAGE_STATUSES.DEPRECATED
-  const directEditLocked = activePackageLocked || validatedStructureLocked || deprecatedPackageLocked
+  const directEditLocked = restrictedRegistration || activePackageLocked || validatedStructureLocked || deprecatedPackageLocked
   const runtimeStructureLocked = directEditLocked
   const activePackageAccessTab = activePackageLocked && activeTab === FRAMEWORK_PACKAGE_EDITOR_TABS.ACCESS
   const activePackageMetadataTab = activePackageLocked && activeTab === FRAMEWORK_PACKAGE_EDITOR_TABS.PACKAGE_IDENTITY
-  const activePackageSafeEditTab = activePackageAccessTab || activePackageMetadataTab
-  const displayMetadataLocked = directEditLocked && !activePackageLocked
-  const accessControlsLocked = directEditLocked && !activePackageLocked
+  const activePackageSafeEditTab = !restrictedRegistration && (activePackageAccessTab || activePackageMetadataTab)
+  const displayMetadataLocked = restrictedRegistration || (directEditLocked && !activePackageLocked)
+  const accessControlsLocked = restrictedRegistration || (directEditLocked && !activePackageLocked)
   const cloneSourceLoaded = !isCloneMode || Boolean(loadedPackage)
   const cloneSourceStatus = String(loadedPackage?.status ?? '').trim().toUpperCase()
-  const cloneSourceAllowed = !isCloneMode
+  const cloneSourceAllowed = !restrictedRegistration && (!isCloneMode
     || cloneSourceStatus === FRAMEWORK_PACKAGE_STATUSES.ACTIVE
-    || cloneSourceStatus === FRAMEWORK_PACKAGE_STATUSES.VALIDATED
+    || cloneSourceStatus === FRAMEWORK_PACKAGE_STATUSES.VALIDATED)
   const saveDisabled = (
     activePackageLocked ? !activePackageSafeEditTab : directEditLocked
   ) || (isCloneMode && (!cloneSourceLoaded || !cloneSourceAllowed))
@@ -1920,11 +1921,11 @@ function SuperAdminFrameworkPackageEditor() {
       ? 'Clone surface for a governed draft package.'
       : 'Editor surface for a new framework package.'
   // Only drafts enter validation; validated and active non-default packages use governed activation.
-  const canValidatePackage = isEditMode && form.status === FRAMEWORK_PACKAGE_STATUSES.DRAFT
+  const canValidatePackage = !restrictedRegistration && isEditMode && form.status === FRAMEWORK_PACKAGE_STATUSES.DRAFT
   const activationStatusEligible = form.status === FRAMEWORK_PACKAGE_STATUSES.VALIDATED
     || (form.status === FRAMEWORK_PACKAGE_STATUSES.ACTIVE && loadedPackage?.isDefault === false)
   const canActivatePackage = Boolean(
-    isEditMode
+    !restrictedRegistration && isEditMode
     && activationStatusEligible
     && normalizeSectionKey(form.packageKey)
     && (!Array.isArray(form.sections) || form.sections.length === 0 || Boolean(String(form.uiContractKey ?? '').trim()))
@@ -2218,6 +2219,7 @@ function SuperAdminFrameworkPackageEditor() {
   }
 
   const handleClonePackage = () => {
+    if (restrictedRegistration) return
     const sourceId = loadedPackage?.id ?? packageId
     if (!sourceId) return
     navigate(`/super-admin/runtime-control/framework-packages/new?cloneFrom=${encodeURIComponent(sourceId)}`)
@@ -2270,6 +2272,7 @@ function SuperAdminFrameworkPackageEditor() {
   }
 
   const executeSave = async (payload) => {
+    if (restrictedRegistration) return
     try {
       if (isEditMode && activePackageLocked) {
         await updateFrameworkPackageSafeMetadata({ packageId, ...payload }).unwrap()
@@ -2338,6 +2341,7 @@ function SuperAdminFrameworkPackageEditor() {
 
   const handleSubmit = async (event) => {
     event.preventDefault()
+    if (restrictedRegistration) return
     setErrors({})
 
     if (activePackageLocked) {
@@ -2414,7 +2418,7 @@ function SuperAdminFrameworkPackageEditor() {
   }
 
   const handleRunRuntimeValidationProbe = async () => {
-    if (!isEditMode || !packageId) return
+    if (restrictedRegistration || !isEditMode || !packageId) return
     if (!runtimeValidationProbePath) {
       addToast({
         title: 'Runtime validation needs a runtime path',
@@ -2477,7 +2481,7 @@ function SuperAdminFrameworkPackageEditor() {
   }
 
   const handleRunCheckpoint = async () => {
-    if (!isEditMode || !packageId) return
+    if (restrictedRegistration || !isEditMode || !packageId) return
     try {
       const result = await runFrameworkPackageCheckpoint({
         packageId,
@@ -2505,7 +2509,7 @@ function SuperAdminFrameworkPackageEditor() {
   }
 
   const handleValidatePackage = async () => {
-    if (!isEditMode || !packageId) return
+    if (restrictedRegistration || !isEditMode || !packageId) return
     try {
       const result = await validateFrameworkPackage({ packageId }).unwrap()
       const checkpoint = result?.data?.checkpoint ?? result?.checkpoint ?? null
@@ -2541,7 +2545,7 @@ function SuperAdminFrameworkPackageEditor() {
   }
 
   const handleConfirmActivatePackage = async () => {
-    if (!isEditMode || !packageId) return
+    if (restrictedRegistration || !isEditMode || !packageId) return
     try {
       await activateFrameworkPackage({ packageId }).unwrap()
       setActivationDialogOpen(false)
@@ -2597,6 +2601,8 @@ function SuperAdminFrameworkPackageEditor() {
   }
 
   const currentPackageJson = useMemo(() => {
+    if (loadedPackage?.am02Registration) return loadedPackage
+
     const { payload } = validateFrameworkPackageForm(
       form,
       existingPackages,
@@ -2704,6 +2710,7 @@ function SuperAdminFrameworkPackageEditor() {
                           variant="primary"
                           size="sm"
                           onClick={handleClonePackage}
+                          disabled={restrictedRegistration}
                         >
                           Clone Package
                         </Button>
@@ -2743,6 +2750,7 @@ function SuperAdminFrameworkPackageEditor() {
                           variant="primary"
                           size="sm"
                           onClick={handleClonePackage}
+                          disabled={restrictedRegistration}
                         >
                           Clone Package
                         </Button>
@@ -3073,14 +3081,18 @@ function SuperAdminFrameworkPackageEditor() {
                   >
                     <Card.Body className="super-admin-framework-package-editor__lock-banner-body">
                       <Status size="md" showIcon variant={activePackageLocked || deprecatedPackageLocked ? 'error' : 'warning'}>
-                        {activePackageLocked
+                        {restrictedRegistration
+                          ? 'Restricted Read Only'
+                          : activePackageLocked
                           ? 'Active Locked'
                           : deprecatedPackageLocked
                             ? 'Deprecated Read Only'
                             : 'Validated Locked'}
                       </Status>
                       <p className="super-admin-framework-packages__table-note">
-                        {activePackageLocked
+                        {restrictedRegistration
+                          ? 'This dedicated preview registration is read-only. Ordinary editing, cloning, checkpoints and activation are unavailable. Inspect its persisted manifest in JSON / Diff.'
+                          : activePackageLocked
                           ? loadedPackage?.isDefault === false
                             ? 'Runtime structure is locked. This certified active release can be reactivated as the default when readiness remains satisfied.'
                             : 'Runtime structure is locked. Access controls and display metadata may still be updated with audit evidence.'
@@ -3104,7 +3116,9 @@ function SuperAdminFrameworkPackageEditor() {
                         Clone Not Available
                       </Status>
                       <p className="super-admin-framework-packages__table-note">
-                        Only active or validated framework packages can be cloned. Draft packages should be edited directly, and deprecated packages are view-only.
+                        {restrictedRegistration
+                          ? 'This dedicated preview registration cannot be cloned.'
+                          : 'Only active or validated framework packages can be cloned. Draft packages should be edited directly, and deprecated packages are view-only.'}
                       </p>
                     </Card.Body>
                   </Card>
@@ -3739,7 +3753,7 @@ function SuperAdminFrameworkPackageEditor() {
 
                   <TabView.Tab label={renderTabLabel('UI Contract', tabErrorCounts.uiContract)}>
                     <div className="super-admin-framework-package-editor__tab-panel">
-                      {isEditMode && loadedPackage?.status === 'ACTIVE' && loadedPackage?.isLocked === true ? (
+                      {!restrictedRegistration && isEditMode && loadedPackage?.status === 'ACTIVE' && loadedPackage?.isLocked === true ? (
                         <DisplayRevisionPanel key={packageId} packageId={packageId} contracts={uiContractRows} />
                       ) : null}
                       <SectionHeader
@@ -4005,7 +4019,7 @@ function SuperAdminFrameworkPackageEditor() {
                             size="sm"
                             onClick={handleRunCheckpoint}
                             loading={isRunningCheckpoint || isIntegrityFetching}
-                            disabled={isRunningCheckpoint || isValidatingPackage || isSaving || isActivatingPackage}
+                            disabled={restrictedRegistration || isRunningCheckpoint || isValidatingPackage || isSaving || isActivatingPackage}
                           >
                             Re-run Checkpoint
                           </Button>
@@ -4114,7 +4128,8 @@ function SuperAdminFrameworkPackageEditor() {
                               onClick={handleRunRuntimeValidationProbe}
                               loading={isValidatingRuntimeOperation}
                               disabled={
-                                isValidatingRuntimeOperation
+                                restrictedRegistration
+                                || isValidatingRuntimeOperation
                                 || isSaving
                                 || isValidatingPackage
                                 || isActivatingPackage

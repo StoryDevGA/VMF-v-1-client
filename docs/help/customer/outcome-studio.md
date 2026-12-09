@@ -39,6 +39,16 @@ If no eligible document or no saved preview is available, there is nothing to vi
 
 The earlier controlled run receipts remain separate. An earlier meaning-review pass does not approve this Word document, and an earlier failed presentation review remains failed. Do not repeat that earlier quality chain to clear the private document's hold.
 
+## Customer Website Story preview — development/test
+
+In the dedicated workspace, open **Outcome Studio → Working Drafts → Preview**. The saved Website Analysis handoff opens inside the existing Outcome Studio page. Earlier preview bookmarks redirect to this same page and retain their original draft selection; an earlier positioning draft that does not meet the source restrictions remains unavailable. In **Content**, review the advertised positioning against its linked homepage excerpts. The excerpts are archived first-party material. Buyer comprehension remains an open question until permitted buyer evidence is available.
+
+In **Governance**, check the handoff hash and Runtime verification. The preview remains **Pending human review · Not certified**. Provider stages show `NOT_RUN`. Approval, finalisation and publication are unavailable.
+
+If **Save completed handoff** is offered, it saves the completed mapping as the next draft iteration and preserves the earlier signed content. Reopen **Preview** after saving. The completed positioning preview uses the selected **Executive Leadership Team** audience and six sections: request purpose, source-attributed positioning, supporting evidence and lineage, open questions, limitations and evidence gaps, and follow-up evidence with route state. Customer intake is labelled separately; no intake was supplied for this four-excerpt story. **Governance** shows the audience, saved iteration, handoff and output-contract hashes. Reload and reopen to check that the same content, evidence links and limitations remain.
+
+If the preview is unavailable, verify the selected workspace and tenant. Ask your workspace administrator to check the archived evidence and handoff binding if the workspace is correct.
+
 ## Final approval and saved versions
 
 Passing the stages creates a governed Working Draft for review. Approval is a separate, explicit action. The server verifies the current plan, source revision, exact stage lineage and supported rendered output before saving the final asset and its version together with their receipts. A renderer or persistence failure does not establish approval. Retrieve the saved request and review its first blocker before taking the offered recovery action.

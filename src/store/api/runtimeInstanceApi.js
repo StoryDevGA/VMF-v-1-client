@@ -956,6 +956,21 @@ export const runtimeInstanceApi = baseApi.injectEndpoints({
       query: buildRuntimeOutcomeStudioQuery,
       providesTags: getRuntimeInstanceDetailTags,
     }),
+    getArchivedEvidencePreview: build.query({
+      query: ({ runtimeInstanceId, customerId, tenantId, synthesis, handoff }) => appendRuntimeStateScope(
+        `/runtime-instances/${encodeURIComponent(runtimeInstanceId)}/outcome-studio/am02-preview${handoff ? '/handoff' : synthesis ? '/synthesis' : ''}`,
+        { customerId, tenantId },
+      ),
+    }),
+    saveArchivedEvidencePreview: build.mutation({
+      query: ({ runtimeInstanceId, customerId, tenantId, synthesis, handoff }) => ({
+        url: appendRuntimeStateScope(
+          `/runtime-instances/${encodeURIComponent(runtimeInstanceId)}/outcome-studio/am02-preview${handoff ? '/handoff' : synthesis ? '/synthesis' : ''}`,
+          { customerId, tenantId },
+        ),
+        method: 'POST',
+      }),
+    }),
     getRuntimeSyntheticOutcomeRun: build.query({
       query: buildRuntimeSyntheticOutcomeRunQuery,
       providesTags: getRuntimeInstanceDetailTags,
@@ -1330,6 +1345,8 @@ export const {
   useGetRuntimeOutputLabDefinitionsQuery,
   useGetRuntimeOutputLabReadinessQuery,
   useGetRuntimeOutcomeStudioQuery,
+  useGetArchivedEvidencePreviewQuery,
+  useSaveArchivedEvidencePreviewMutation,
   useGetRuntimeSyntheticOutcomeRunQuery,
   useGetRuntimeOutcomeStudioReadinessQuery,
   useGetRuntimeOutcomeSessionQuery,

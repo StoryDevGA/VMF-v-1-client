@@ -1,6 +1,6 @@
 import { renderSafeMarkdown } from '../../utils/safeMarkdown.jsx'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { useLocation, useNavigate, useParams } from 'react-router-dom'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   MdArrowBack,
   MdCheck,
@@ -59,6 +59,9 @@ import './OutcomeStudioWorkspace.css'
 import DuplicateOutcomeDialog from './DuplicateOutcomeDialog.jsx'
 import ControlledOutcomePanel from './ControlledOutcomePanel.jsx'
 import PrivateDocxPreviewPanel from './PrivateDocxPreviewPanel.jsx'
+import WorkingDraftPreview, { WorkingDraftRow } from './WorkingDraftPreview.jsx'
+import OutcomeStudioLayout, { OutcomeStudioSections } from './OutcomeStudioLayout.jsx'
+import ArchivedEvidenceDrafts from './ArchivedEvidenceDrafts.jsx'
 import { controlledOutcomeRuntimeId } from './controlledOutcomeModel.js'
 
 const EMPTY_ARRAY = Object.freeze([])
@@ -1920,22 +1923,15 @@ function CustomerOutcomeStudioWorkspace() {
   }
 
   return (
-    <section className="outcome-studio-workspace">
-      <header className="outcome-studio-workspace__header">
-        <div>
-          <p className="outcome-studio-workspace__kicker">Customer workspace</p>
-          <h1>Outcome Studio</h1>
-          <p>Shape, review, and approve business deliverables using verified information.</p>
-        </div>
-        <Button variant="outline" size="sm" leftIcon={<MdArrowBack aria-hidden="true" />} onClick={() => navigate(getOutcomeStudioReturnTarget(runtimeInstanceId), { state: location.state?.returnState })}>Execution Workspace</Button>
-      </header>
+    <OutcomeStudioLayout onReturn={() => navigate(getOutcomeStudioReturnTarget(runtimeInstanceId), { state: location.state?.returnState })}>
 
       {renderSummary()}
       {renderStageTracker()}
 
-      <div className="outcome-studio-workspace__main">
-        <TabView activeTab={activeTab} onTabChange={setActiveTab} aria-label="Outcome Studio sections">
-          <TabView.Tab label="Conversation">
+      <OutcomeStudioSections
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        conversation={<>
             <section className="outcome-studio-workspace__panel" aria-label="Outcome Studio conversation">
               <div className="outcome-studio-workspace__panel-heading">
                 <div><h2>Conversation</h2><p>Describe the business outcome and refine it over multiple requests.</p></div>
@@ -2081,9 +2077,8 @@ function CustomerOutcomeStudioWorkspace() {
                 ) : null}
               </div>
             </section>
-          </TabView.Tab>
-
-          <TabView.Tab label="Working Drafts">
+          </>}
+        workingDrafts={<>
             <section className="outcome-studio-workspace__panel" aria-label="Outcome Studio working drafts">
               <div className="outcome-studio-workspace__panel-heading"><div><h2>Working Drafts</h2><p>Review active drafts before creating an immutable approved output.</p></div><Status variant={readyDraftCount ? 'success' : draftRows.length ? 'warning' : 'neutral'} size="sm">{readyDraftCount} ready to approve · {unavailableDraftCount} unavailable</Status></div>
               {sessionQuery.error ? (
@@ -2097,38 +2092,29 @@ function CustomerOutcomeStudioWorkspace() {
                     const { approvalDisabledReason, draft, draftId, informationCurrentness, key, previewDisabledReason, readyToApprove } = draftRow
                     const approvalReasonId = `outcome-draft-approval-reason-${key}`
                     const previewReasonId = `outcome-draft-preview-reason-${key}`
-                    return <li key={key}><div><h3>{draft.title || draft.outputTypeLabel || 'Working draft'}</h3><p>Current iteration {draft.currentIterationNumber || 1} · Updated {formatDateTime(draft.updatedAt, 'Time unavailable')}</p><Status variant={readyToApprove ? 'success' : 'warning'} size="sm">{readyToApprove ? 'Ready to approve' : 'Approval unavailable'}</Status><Status variant={statusVariant(informationCurrentness)} size="sm">Information {formatRuntimeTokenLabel(informationCurrentness)}</Status>{previewDisabledReason ? <p id={previewReasonId}>{previewDisabledReason}</p> : null}{approvalDisabledReason && approvalDisabledReason !== previewDisabledReason ? <p id={approvalReasonId}>{approvalDisabledReason}</p> : null}</div><ButtonGroup align="end"><Button variant="danger" size="sm" leftIcon={<MdDeleteOutline aria-hidden="true" />} disabled={!draftId || !draft.updatedAt || discardState.isLoading} onClick={() => setPendingDiscard(draft)}>Discard</Button><Button variant="outline" size="sm" leftIcon={<MdVisibility aria-hidden="true" />} loading={isBusy(`preview:${draftId}`)} disabled={Boolean(previewDisabledReason)} aria-describedby={previewDisabledReason ? previewReasonId : undefined} onClick={() => handlePreviewDraft(draftRow)}>Preview</Button><Button size="sm" leftIcon={<MdCheckCircle aria-hidden="true" />} loading={isBusy(`approve:${draftId}`)} disabled={Boolean(approvalDisabledReason)} aria-describedby={approvalDisabledReason ? (approvalDisabledReason === previewDisabledReason ? previewReasonId : approvalReasonId) : undefined} onClick={() => handleApprove(draftRow)}>Approve draft</Button></ButtonGroup></li>
+                    return <WorkingDraftRow key={key} title={draft.title || draft.outputTypeLabel || 'Working draft'} actions={<><Button variant="danger" size="sm" leftIcon={<MdDeleteOutline aria-hidden="true" />} disabled={!draftId || !draft.updatedAt || discardState.isLoading} onClick={() => setPendingDiscard(draft)}>Discard</Button><Button variant="outline" size="sm" leftIcon={<MdVisibility aria-hidden="true" />} loading={isBusy(`preview:${draftId}`)} disabled={Boolean(previewDisabledReason)} aria-describedby={previewDisabledReason ? previewReasonId : undefined} onClick={() => handlePreviewDraft(draftRow)}>Preview</Button><Button size="sm" leftIcon={<MdCheckCircle aria-hidden="true" />} loading={isBusy(`approve:${draftId}`)} disabled={Boolean(approvalDisabledReason)} aria-describedby={approvalDisabledReason ? (approvalDisabledReason === previewDisabledReason ? previewReasonId : approvalReasonId) : undefined} onClick={() => handleApprove(draftRow)}>Approve draft</Button></>}><p>Current iteration {draft.currentIterationNumber || 1} · Updated {formatDateTime(draft.updatedAt, 'Time unavailable')}</p><Status variant={readyToApprove ? 'success' : 'warning'} size="sm">{readyToApprove ? 'Ready to approve' : 'Approval unavailable'}</Status><Status variant={statusVariant(informationCurrentness)} size="sm">Information {formatRuntimeTokenLabel(informationCurrentness)}</Status>{previewDisabledReason ? <p id={previewReasonId}>{previewDisabledReason}</p> : null}{approvalDisabledReason && approvalDisabledReason !== previewDisabledReason ? <p id={approvalReasonId}>{approvalDisabledReason}</p> : null}</WorkingDraftRow>
                   })}
                 </ul>
               ) : <Status variant="neutral" size="sm">No working drafts</Status>}
               {selectedDraftRow ? (
-                <section className="outcome-studio-workspace__preview" aria-label="Outcome Studio working draft preview">
-                  <div className="outcome-studio-workspace__panel-heading">
-                    <div><h3>Working Draft Preview</h3><p>{selectedDraftRow.draft.title || selectedDraftRow.draft.outputTypeLabel || 'Working draft'}</p></div>
-                    {isBusy(`preview:${selectedDraftId}`) ? <Spinner size="sm" aria-label="Loading working draft preview" /> : <Status variant={draftPreviewError ? 'error' : selectedDraftPreview ? 'success' : 'neutral'} size="sm">{draftPreviewError ? 'Unavailable' : selectedDraftPreview ? 'Available' : 'Not loaded'}</Status>}
-                  </div>
-                  <TabView
-                    activeTab={draftPreviewTabIndex}
-                    onTabChange={(index) => setDraftPreviewView(['CONTENT', 'GOVERNANCE', 'COMPARE'][index])}
-                    className="outcome-studio-workspace__draft-view-tabs"
-                    aria-label="Working draft views"
-                  >
-                    <TabView.Tab label="Content">
-                      {draftPreviewSupportError ? <div className="outcome-studio-workspace__error"><Status variant="error" size="sm" showIcon>{draftPreviewSupportError.message}</Status><ErrorSupportPanel error={draftPreviewSupportError} context="outcome-studio-draft-preview" /></div> : renderDraftPreviewBody(selectedDraftPreview)}
-                    </TabView.Tab>
-                    <TabView.Tab label="Governance">
-                      {draftPreviewSupportError ? <div className="outcome-studio-workspace__error"><Status variant="error" size="sm" showIcon>{draftPreviewSupportError.message}</Status><ErrorSupportPanel error={draftPreviewSupportError} context="outcome-studio-draft-preview" /></div> : renderDraftGovernanceView()}
-                    </TabView.Tab>
-                    <TabView.Tab label="Compare" disabled={!selectedDraftCompare}>
-                      {draftPreviewSupportError ? <div className="outcome-studio-workspace__error"><Status variant="error" size="sm" showIcon>{draftPreviewSupportError.message}</Status><ErrorSupportPanel error={draftPreviewSupportError} context="outcome-studio-draft-preview" /></div> : renderDraftCompareView()}
-                    </TabView.Tab>
-                  </TabView>
-                </section>
+                <WorkingDraftPreview
+                  title={selectedDraftRow.draft.title || selectedDraftRow.draft.outputTypeLabel || 'Working draft'}
+                  loading={isBusy(`preview:${selectedDraftId}`)}
+                  hasError={Boolean(draftPreviewError)}
+                  available={Boolean(selectedDraftPreview)}
+                  activeTab={draftPreviewTabIndex}
+                  onTabChange={(index) => setDraftPreviewView(['CONTENT', 'GOVERNANCE', 'COMPARE'][index])}
+                  error={draftPreviewSupportError ? <div className="outcome-studio-workspace__error"><Status variant="error" size="sm" showIcon>{draftPreviewSupportError.message}</Status><ErrorSupportPanel error={draftPreviewSupportError} context="outcome-studio-draft-preview" /></div> : null}
+                  content={draftPreviewSupportError ? null : renderDraftPreviewBody(selectedDraftPreview)}
+                  governance={draftPreviewSupportError ? null : renderDraftGovernanceView()}
+                  showCompare
+                  compareDisabled={!selectedDraftCompare}
+                  compare={draftPreviewSupportError ? null : renderDraftCompareView()}
+                />
               ) : null}
             </section>
-          </TabView.Tab>
-
-          <TabView.Tab label="Approved Outputs">
+          </>}
+        approvedOutputs={<>
             <section className="outcome-studio-workspace__panel" aria-label="Outcome Studio approved outputs">
               <div className="outcome-studio-workspace__panel-heading"><div><h2>Approved Outputs</h2><p>Preview, publish, and export approved governed versions.</p></div><Status variant={assets.length ? 'success' : 'neutral'} size="sm">{assets.length} output{assets.length === 1 ? '' : 's'}</Status></div>
               {assets.length ? <ul className="outcome-studio-workspace__items" aria-label="Approved outputs">{assets.map((asset) => {
@@ -2173,9 +2159,8 @@ function CustomerOutcomeStudioWorkspace() {
               ) : null}
               {selectedAsset ? <section className="outcome-studio-workspace__preview" aria-label="Outcome Studio render outputs"><div className="outcome-studio-workspace__panel-heading"><div><h3>Render outputs</h3><p>Presentations of the active asset version; governed content remains shared.</p></div>{renderOutputsQuery.isFetching ? <Spinner size="sm" aria-label="Loading render outputs" /> : <Status variant={renderOutputs.length ? 'success' : 'neutral'} size="sm">{renderOutputs.length} recorded</Status>}</div>{renderOutputs.length ? <ul className="outcome-studio-workspace__items" aria-label="Render outputs">{renderOutputs.map((output, index) => <li key={output.renderOutputId || `render-output-${index}`}><div><h4>{formatRuntimeTokenLabel(output.format)}</h4><p>{output.artifact?.filename || 'Artifact recorded'} · Version {output.versionNumber || renderOutputsQuery.data?.data?.versionNumber || selectedAsset.currentVersionNumber || 1}</p></div><Status variant={token(output.status) === 'READY' ? 'success' : token(output.status) === 'SUPERSEDED' ? 'neutral' : 'warning'} size="sm">{formatRuntimeTokenLabel(output.status || 'UNKNOWN')}</Status></li>)}</ul> : <Status variant="neutral" size="sm">No governed render outputs have been recorded for this version.</Status>}</section> : null}
             </section>
-          </TabView.Tab>
-        </TabView>
-      </div>
+          </>}
+      />
 
       {pendingDuplicate ? <DuplicateOutcomeDialog key={planningScopeKey} asset={pendingDuplicate} scope={runtimeScope} onClose={() => setPendingDuplicate(null)} onSaved={() => refreshAfterMutation('The governed successor Working Draft is saved. Review it before separate approval.', { title: 'Working Draft saved' })} /> : null}
       <Dialog open={Boolean(pendingDiscard)} onClose={() => !discardState.isLoading && setPendingDiscard(null)} closeOnBackdropClick={!discardState.isLoading} closeOnEscape={!discardState.isLoading} size="sm" aria-labelledby="discard-outcome-draft-title">
@@ -2183,14 +2168,29 @@ function CustomerOutcomeStudioWorkspace() {
         <Dialog.Body><p>The draft will leave active work but remain retained in governed history. This cannot be undone here.</p>{!pendingDiscard?.updatedAt ? <Status variant="error" size="sm" showIcon>The draft must be refreshed before it can be discarded.</Status> : null}</Dialog.Body>
         <Dialog.Footer><Button variant="outline" disabled={discardState.isLoading} onClick={() => setPendingDiscard(null)}>Cancel</Button><Button variant="danger" loading={discardState.isLoading} disabled={!pendingDiscard?.updatedAt} leftIcon={<MdDeleteOutline aria-hidden="true" />} onClick={handleDiscard}>Discard draft</Button></Dialog.Footer>
       </Dialog>
-    </section>
+    </OutcomeStudioLayout>
   )
 }
 
 function OutcomeStudioWorkspace() {
   const { runtimeInstanceId = '' } = useParams()
   const { customerId, tenantId } = useTenantContext()
+  const sessionRevision = useSyncExternalStore(subscribeToSession, getSessionRevision, getSessionRevision)
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  if (/^ss060-am02-[a-f0-9]{24}$/.test(runtimeInstanceId)) {
+    const draftKind = searchParams.get('draft')
+    const synthesis = draftKind === 'archived-positioning'
+    const handoff = !synthesis && draftKind !== 'archived-excerpts'
+    return <OutcomeStudioLayout onReturn={() => navigate(getOutcomeStudioReturnTarget(runtimeInstanceId))}>
+      <OutcomeStudioSections
+        defaultActiveTab={1}
+        conversation={<section className="outcome-studio-workspace__panel"><h2>Conversation</h2><Status variant="warning">Generation is unavailable for this archived-evidence preview. Open Working Drafts to review the retained evidence.</Status></section>}
+        workingDrafts={<ArchivedEvidenceDrafts key={`${runtimeInstanceId}:${customerId}:${tenantId}:${sessionRevision}:${draftKind}`} synthesis={synthesis} handoff={handoff} sessionRevision={sessionRevision} />}
+        approvedOutputs={<section className="outcome-studio-workspace__panel"><h2>Approved Outputs</h2><Status variant="warning">Approval, finalisation and publication are unavailable for this pending, uncertified preview.</Status></section>}
+      />
+    </OutcomeStudioLayout>
+  }
   if (!controlledOutcomeRuntimeId(runtimeInstanceId)) return <CustomerOutcomeStudioWorkspace />
   return <section className="outcome-studio-workspace">
     <header className="outcome-studio-workspace__header"><div><h1>Outcome Studio · controlled test</h1>

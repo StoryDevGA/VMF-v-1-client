@@ -1,5 +1,5 @@
 import { Suspense } from 'react'
-import { Outlet } from 'react-router-dom'
+import { Navigate, Outlet, useParams } from 'react-router-dom'
 import { useSelector } from 'react-redux'
 import { Header } from '../components/Header'
 import { Footer } from '../components/Footer'
@@ -30,4 +30,12 @@ export function CustomerAppGuard({ superAdminElement = null }) {
     return superAdminElement
   }
   return <Outlet />
+}
+
+export function LegacyArchivedDraftRedirect({ draft }) {
+  const { runtimeInstanceId } = useParams()
+  if (!/^ss060-am02-[a-f0-9]{24}$/.test(runtimeInstanceId ?? '')) {
+    return <p role="alert">The preview is unavailable for this workspace.</p>
+  }
+  return <Navigate replace to={`/app/runtime/${encodeURIComponent(runtimeInstanceId)}/outcome-studio?draft=${draft}`} />
 }

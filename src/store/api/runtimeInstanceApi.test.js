@@ -8,7 +8,14 @@ import { describe, expect, it } from 'vitest'
 import { buildSubmitRuntimePostLockEvidenceQuery, buildRuntimePostLockEvidenceQuery,
   useSubmitRuntimePostLockEvidenceMutation, useLazyGetRuntimePostLockEvidenceQuery } from './runtimeInstanceApi.js'
 import { configureStore } from '@reduxjs/toolkit'
-import { useLazyGetEvidencePackageQuery } from './runtimeInstanceApi.js'
+import { useLazyGetEvidencePackageQuery, useGetArchivedEvidencePreviewQuery, useSaveArchivedEvidencePreviewMutation } from './runtimeInstanceApi.js'
+
+it('exports the archived preview query and save through the existing Runtime API', () => {
+  expect(typeof useGetArchivedEvidencePreviewQuery).toBe('function')
+  expect(typeof useSaveArchivedEvidencePreviewMutation).toBe('function')
+  expect(typeof runtimeInstanceApi.endpoints.getArchivedEvidencePreview.initiate).toBe('function')
+  expect(typeof runtimeInstanceApi.endpoints.saveArchivedEvidencePreview.initiate).toBe('function')
+})
 
 it('exports a lazy read of the existing scoped package endpoint for post-commit refresh', () => {
   expect(typeof useLazyGetEvidencePackageQuery).toBe('function')
@@ -53,7 +60,7 @@ describe('audited retained original attachment transport', () => {
 })
 
 describe('Structure session cache ownership', () => {
-  it.each(['getRuntimeRenderer', 'getRuntimeStateBootstrap', 'getRuntimeStateSectionSummary', 'getResearchConfiguration', 'getWebResearchRuns', 'getWebResearchRun'])('%s isolates a same-scope new session and late old fulfillment', async endpoint => {
+  it.each(['getRuntimeRenderer', 'getRuntimeStateBootstrap', 'getRuntimeStateSectionSummary', 'getResearchConfiguration', 'getWebResearchRuns', 'getWebResearchRun', 'getArchivedEvidencePreview'])('%s isolates a same-scope new session and late old fulfillment', async endpoint => {
     const store = configureStore({ reducer: { [runtimeInstanceApi.reducerPath]: runtimeInstanceApi.reducer },
       middleware: getDefaultMiddleware => getDefaultMiddleware().concat(runtimeInstanceApi.middleware) })
     const scope = { runtimeInstanceId: 'same-runtime', customerId: 'shared-customer', tenantId: 'same-tenant', sectionKey: 'customer_context' }
