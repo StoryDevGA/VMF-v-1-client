@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildDiscoveryDocumentSource, buildDiscoveryInputsPayload, buildDiscoveryContextReadiness, normalizeWebsiteSourceDrafts, selectAcquisitionAction, formatIntelligenceHubEvidenceError } from './discoveryAcquisition.js'
+import { buildDiscoveryInputsPayload, buildDiscoveryContextReadiness, normalizeWebsiteSourceDrafts, selectAcquisitionAction, formatIntelligenceHubEvidenceError } from './discoveryAcquisition.js'
 
 describe('STANDARD document-only acquisition readiness', () => {
   const brief = { companyName: 'Synthetic', marketRegion: 'Test', targetOffer: 'Trial', companyWebsite: 'https://identity.invalid', websiteSources: [''] }
@@ -20,16 +20,6 @@ describe('shared acquisition parity contracts', () => {
   it('preserves canonical brief payload and unique website drafts', () => {
     expect(normalizeWebsiteSourceDrafts({ companyWebsite:'https://example.org',websiteSources:[' https://example.org ','https://example.com'] })).toEqual(['https://example.org','https://example.com'])
     expect(buildDiscoveryInputsPayload({companyName:' Company ',marketRegion:' UK ',targetOffer:' Service ',notes:' Note ',websiteSources:[' https://example.org ']})).toEqual({companyName:'Company',marketRegion:'UK',targetOffer:'Service',notes:'Note',companyWebsite:'https://example.org',websiteSources:['https://example.org']})
-  })
-  it('rejects unsupported document format', async () => {
-    await expect(buildDiscoveryDocumentSource(new File(['data'],'archive.zip',{type:'application/zip'}))).rejects.toThrow('not a supported')
-  })
-  it.each(['csv','docx','md','pdf','pptx','txt'])('supports existing %s file format', async extension => {
-    expect(await buildDiscoveryDocumentSource(new File(['data'],`file.${extension}`))).toEqual(expect.objectContaining({fileName:`file.${extension}`,assetType:'CUSTOMER_DOCUMENT',sizeBytes:4,contentBase64:expect.stringContaining('base64,')}))
-  })
-  it('retains the distinct PPTX size ceiling and does not raise the ordinary file ceiling', async () => {
-    const pptx=new File(['text'],'deck.pptx');Object.defineProperty(pptx,'size',{value:40000000});await expect(buildDiscoveryDocumentSource(pptx)).resolves.toHaveProperty('sizeBytes',40000000)
-    const oversized=new File(['text'],'deck.pptx');Object.defineProperty(oversized,'size',{value:40000001});await expect(buildDiscoveryDocumentSource(oversized)).rejects.toThrow('size limit')
   })
   it('selects existing refresh action before save and retains disabled projected actions', () => {
     const disabled={actionKey:'REFRESH_EVIDENCE_PACK',enabled:false};expect(selectAcquisitionAction({actions:[{actionKey:'SAVE_DISCOVERY_INPUTS',enabled:true},disabled]},{evidenceReady:true})).toBe(disabled)

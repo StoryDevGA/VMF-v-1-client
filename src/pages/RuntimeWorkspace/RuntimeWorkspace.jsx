@@ -1,5 +1,7 @@
-import { DISCOVERY_DOCUMENT_ACCEPT, DISCOVERY_DOCUMENT_MAX_COUNT, DISCOVERY_WEBSITE_SOURCE_MAX_COUNT, buildEmptyDiscoveryDraftInputs, isSupportedDiscoveryDocument, getDiscoveryDocumentMaxBytes, readFileAsDataUrl, buildDiscoveryDocumentSource, formatDocumentSize, DOCUMENT_EXTRACTION_STORAGE_NOTE, DOCUMENT_EXTRACTION_HELPER_TEXT, formatSectionSupportingFileError, formatIntelligenceHubEvidenceError, buildDiscoveryContextReadiness, normalizeWebsiteSourceDrafts, buildDiscoveryInputsPayload } from '../../utils/discoveryAcquisition.js'
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { DISCOVERY_WEBSITE_SOURCE_MAX_COUNT, buildEmptyDiscoveryDraftInputs, formatDocumentSize, DOCUMENT_EXTRACTION_STORAGE_NOTE, DOCUMENT_EXTRACTION_HELPER_TEXT, formatSectionSupportingFileError, formatIntelligenceHubEvidenceError, buildDiscoveryContextReadiness, normalizeWebsiteSourceDrafts, buildDiscoveryInputsPayload } from '../../utils/discoveryAcquisition.js'
+import { documentAccept, documentCommandRefused, prepareDocumentSelection, readDocumentUploadPolicy, releaseDocumentUploads, unavailableUploadPolicy, uploadDocuments, uploadLimitsLabel } from '../../utils/documentUploads.js'
+import { matchRecordedSectionUpload, matchSectionUploadDocuments } from '../WorkspaceStructure/sectionFilesModel.js'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
   MdBolt,
@@ -32,6 +34,7 @@ import { Card } from '../../components/Card'
 import { ConfirmationDialog } from '../../components/ConfirmationDialog'
 import { CoverageHeatGrid } from '../../components/CoverageHeatGrid'
 import { Dialog } from '../../components/Dialog'
+import { DocumentUploadPolicyRetry } from '../../components/DocumentUploadPolicyRetry/DocumentUploadPolicyRetry.jsx'
 import { ErrorSupportPanel } from '../../components/ErrorSupportPanel'
 import { HorizontalScroll } from '../../components/HorizontalScroll'
 import { Input } from '../../components/Input'
@@ -52,9 +55,10 @@ import { controlledOutcomeRuntimeId, readControlledOutcome } from '../OutcomeStu
 import { useTenantContext } from '../../hooks/useTenantContext.js'
 import { getSessionRevision, subscribeToSession } from '../../utils/tokenStorage.js'
 import { createAcquisitionRequestTracker } from '../IntelligenceHub/acquisitionRequestTracker.js'
-import { acquisitionRunLabel } from '../IntelligenceHub/acquisitionRunContract.js'
+import { acquisitionRunLabel, readOriginalAcquisitionRun } from '../IntelligenceHub/acquisitionRunContract.js'
 import { readEvidenceInventory } from '../IntelligenceHub/evidenceInventoryModel.js'
 import {
+  useGetDocumentUploadPolicyQuery, useLazyGetAcquisitionRunsQuery, useLazyGetAcquisitionRunQuery,
   useAcceptRuntimeDiscoveryMutation,
   useAcceptRuntimeSectionMutation,
   useClearRuntimeSectionEvidenceMutation,
@@ -142,20 +146,39 @@ const getRuntimeWorkspaceBackTarget = (state) => {
   return RUNTIME_WORKSPACE_BACK_FALLBACK
 }
 
-const buildSectionDocumentSource = async (file) => {
-  if (!isSupportedDiscoveryDocument(file)) {
-    throw new Error(`${file.name} is not a supported section evidence document type.`)
-  }
-  if (file.size > getDiscoveryDocumentMaxBytes(file)) {
-    throw new Error(`${file.name} exceeds the section evidence document size limit.`)
-  }
-
+function useWorkbenchDocuments(upload, purpose, sectionKey, permitted) {
+  const { runtimeInstanceId, customerId, tenantId, sessionRevision, basis, policy } = upload
+  const owner = useRef(null)
+  const identity = useMemo(() => ({ runtimeInstanceId, customerId, tenantId, sessionRevision, basis, policy, purpose, sectionKey, permitted }),
+    [runtimeInstanceId, customerId, tenantId, sessionRevision, basis, policy, purpose, sectionKey, permitted])
+  useLayoutEffect(() => {
+    if (!permitted || !policy || !basis) return
+    const controller = new AbortController()
+    owner.current = { identity, controller }
+    return () => { controller.abort(); owner.current = null }
+  }, [identity, permitted, policy, basis])
+  const current = controller => Boolean(controller && !controller.signal.aborted && owner.current?.identity === identity && owner.current.controller === controller
+    && getSessionRevision() === sessionRevision)
   return {
-    fileName: file.name,
-    mimeType: file.type || '',
-    assetType: 'SECTION_SUPPORTING_FILE',
-    sizeBytes: file.size,
-    contentBase64: await readFileAsDataUrl(file),
+    async prepare(files) {
+      const controller = owner.current?.controller
+      if (!current(controller)) throw new Error(unavailableUploadPolicy)
+      const result = await prepareDocumentSelection([], files, policy, () => current(controller))
+      if (!current(controller)) throw new Error('The selected revision or upload authority changed.')
+      return result
+    },
+    async submit(files, commit) {
+      const controller = owner.current?.controller
+      if (!current(controller)) throw new Error('The selected revision or upload authority changed.')
+      const batch = await uploadDocuments(files, upload, purpose, sectionKey, () => current(controller), controller.signal, upload.policyRead.refetch)
+      const transfer = { ...batch, sent: false, refused: false }
+      try {
+        if (!current(controller)) throw new Error('The selected revision or upload authority changed.')
+        return await commit(batch.references, transfer)
+      } finally {
+        if (!transfer.sent || transfer.refused) await releaseDocumentUploads(batch.references, upload, purpose, sectionKey, sessionRevision)
+      }
+    },
   }
 }
 
@@ -2069,6 +2092,9 @@ function ReferencedSectionComparison({ context, reference, revisionIndex }) {
 }
 
 function RuntimeSection({
+  upload,
+  originalUploadPending,
+  onCheckSectionUpload,
   acceptingRuntimePath = '',
   disabled = false,
   discovery = null,
@@ -2143,6 +2169,7 @@ function RuntimeSection({
   const sectionEvidenceDocuments = Array.isArray(sectionEvidence.documents) ? sectionEvidence.documents : []
   const sectionEvidenceObjects = Array.isArray(sectionEvidence.evidenceObjects) ? sectionEvidence.evidenceObjects : []
   const sectionEvidenceStatus = sectionEvidence.status || 'EMPTY'
+  const sectionUploads = useWorkbenchDocuments(upload, 'section', section.sectionKey || section.key, editable && !lockedInspection && !isSaving)
   const isUploadingSectionEvidence = uploadingSectionEvidencePath === section?.runtimePath
   const isClearingSectionEvidence = clearingSectionEvidencePath === section?.runtimePath
   const isReviewingAllSectionEvidence = reviewingSectionEvidenceObjectId === `all:${section?.runtimePath}`
@@ -2462,21 +2489,18 @@ function RuntimeSection({
   }
 
   const handleSectionEvidenceFilesChange = async (event) => {
+    if (originalUploadPending || sectionDocumentUploadPreparingRef.current) return
     const files = Array.from(event.target.files || [])
     setSectionDocumentUploadError('')
     setSectionDocumentSources([])
 
     if (files.length === 0) return
-    if (files.length > DISCOVERY_DOCUMENT_MAX_COUNT) {
-      setSectionDocumentUploadError(`Select ${DISCOVERY_DOCUMENT_MAX_COUNT} documents or fewer.`)
-      return
-    }
 
     sectionDocumentUploadPreparingRef.current = true
     setSectionDocumentUploadPreparing(true)
 
     try {
-      const documentSources = await Promise.all(files.map(buildSectionDocumentSource))
+      const documentSources = await sectionUploads.prepare(files)
       setSectionDocumentSources(documentSources)
     } catch (uploadError) {
       setSectionDocumentSources([])
@@ -2500,12 +2524,19 @@ function RuntimeSection({
       setSectionDocumentUploadError('Wait for selected documents to finish preparing.')
       return
     }
-    if (sectionDocumentUploadError || sectionDocumentSources.length === 0) return
+    if (originalUploadPending || sectionDocumentUploadError || sectionDocumentSources.length === 0) return
 
-    const uploaded = await onUploadSectionEvidence?.({
-      section,
-      documentSources: sectionDocumentSources,
-    })
+    sectionDocumentUploadPreparingRef.current = true
+    setSectionDocumentUploadPreparing(true)
+    let uploaded
+    try {
+      uploaded = await sectionUploads.submit(sectionDocumentSources, (documentSources, transfer) => onUploadSectionEvidence?.({ section, documentSources, transfer }))
+    } catch (error) {
+      setSectionDocumentUploadError(error.message)
+    } finally {
+      sectionDocumentUploadPreparingRef.current = false
+      setSectionDocumentUploadPreparing(false)
+    }
     if (uploaded) {
       setSectionDocumentSources([])
       setSectionDocumentUploadError('')
@@ -2620,6 +2651,7 @@ function RuntimeSection({
             ? sectionDocumentUploadError
             : ''
   const showSectionEvidenceUploadButton = sectionDocumentSources.length > 0
+    && !originalUploadPending
     && !sectionDocumentUploadError
     && !sectionDocumentUploadPreparing
     && editable
@@ -2724,9 +2756,9 @@ function RuntimeSection({
             id={`${section.key}-section-documents`}
             type="file"
             className="runtime-workspace__document-upload-input sr-only"
-            accept={DISCOVERY_DOCUMENT_ACCEPT}
+            accept={documentAccept(upload.policy)}
             multiple
-            disabled={!editable || isSaving || sectionDocumentSources.length > 0 || sectionDocumentUploadPreparing || isUploadingSectionEvidence}
+            disabled={originalUploadPending || !upload.policy || !editable || isSaving || sectionDocumentSources.length > 0 || sectionDocumentUploadPreparing || isUploadingSectionEvidence}
             aria-labelledby={`${section.key}-section-documents-label`}
             aria-describedby={`${section.key}-section-documents-helper`}
             onChange={handleSectionEvidenceFilesChange}
@@ -2737,7 +2769,7 @@ function RuntimeSection({
               variant="warning"
               size="sm"
               className="runtime-workspace__document-upload-cancel"
-              disabled={isUploadingSectionEvidence}
+              disabled={originalUploadPending || isUploadingSectionEvidence}
               leftIcon={<MdClose aria-hidden="true" />}
               onClick={handleClearSectionEvidenceFiles}
             >
@@ -2757,6 +2789,8 @@ function RuntimeSection({
               Select Files
             </label>
           )}
+          {originalUploadPending ? <Button type="button" size="sm" variant="outline" disabled={isUploadingSectionEvidence}
+            onClick={async () => { if (await onCheckSectionUpload(section)) handleClearSectionEvidenceFiles() }}>Check original extraction</Button> : null}
           {showSectionEvidenceUploadButton ? (
             <Button
               type="button"
@@ -2773,8 +2807,9 @@ function RuntimeSection({
           ) : null}
         </div>
         <span className="input-helper" id={`${section.key}-section-documents-helper`}>
-          {DOCUMENT_EXTRACTION_HELPER_TEXT}
+          {DOCUMENT_EXTRACTION_HELPER_TEXT} {uploadLimitsLabel(upload.policy)}
         </span>
+        {editable && !upload.policy ? <DocumentUploadPolicyRetry read={upload.policyRead} /> : null}
         {sectionDocumentUploadPreparing ? (
           <Status variant="info" size="sm" showIcon>Preparing selected documents</Status>
         ) : null}
@@ -4240,6 +4275,8 @@ function OutputLabSection({
 
 
 function DiscoverySection({
+  upload,
+  originalRequestPending,
   activity = EMPTY_ARRAY,
   customerId = '',
   discovery = null,
@@ -4549,6 +4586,8 @@ function DiscoverySection({
   const buildExecutingActionKey = normalizeRuntimeActionToken(buildAction?.governedAction || buildAction?.actionKey)
   const acceptExecutingActionKey = normalizeRuntimeActionToken(acceptAction?.governedAction || acceptAction?.actionKey)
   const isBuildExecuting = Boolean(buildExecutingActionKey && executingActionKey === buildExecutingActionKey)
+  const contextUploads = useWorkbenchDocuments(upload, 'context', null,
+    !disabled && !isInspectionMode && !mutationDisabledReason && (!buildAction || buildAction.enabled === true))
   const isAcceptExecuting = Boolean(acceptExecutingActionKey && executingActionKey === acceptExecutingActionKey)
   const showDiscoveryDocumentUploadButton = draftDocumentSources.length > 0
     && !documentUploadError
@@ -4637,6 +4676,7 @@ function DiscoverySection({
 
   const handleDocumentUploadChange = async (event) => {
     const files = Array.from(event.target.files || [])
+    if (documentUploadPreparingRef.current) return
     documentUploadPreparingRef.current = true
     setDocumentUploadPreparing(true)
     setDocumentUploadError('')
@@ -4647,13 +4687,7 @@ function DiscoverySection({
         return
       }
 
-      if (files.length > DISCOVERY_DOCUMENT_MAX_COUNT) {
-        setDraftDocumentSources([])
-        setDocumentUploadError(`Select ${DISCOVERY_DOCUMENT_MAX_COUNT} documents or fewer.`)
-        return
-      }
-
-      const documentSources = await Promise.all(files.map(buildDiscoveryDocumentSource))
+      const documentSources = await contextUploads.prepare(files)
       setDraftDocumentSources(documentSources)
     } catch (err) {
       setDraftDocumentSources([])
@@ -4682,11 +4716,16 @@ function DiscoverySection({
     if (documentUploadError) return false
     if (!contextReadiness.complete) return false
 
-    const refreshed = await onRefreshEvidence?.({
-      acquisitionProfile,
-      documentSources: draftDocumentSources.length > 0 ? draftDocumentSources : undefined,
-      inputs: buildDiscoveryInputsPayload(draftInputs),
-    })
+    if (originalRequestPending) return false
+    const submit = (documentSources, transfer) => onRefreshEvidence?.({ acquisitionProfile, documentSources, transfer, inputs: buildDiscoveryInputsPayload(draftInputs) })
+    let refreshed
+    if (draftDocumentSources.length) {
+      documentUploadPreparingRef.current = true
+      setDocumentUploadPreparing(true)
+      try { refreshed = await contextUploads.submit(draftDocumentSources, submit) }
+      catch (error) { setDocumentUploadError(error.message) }
+      finally { documentUploadPreparingRef.current = false; setDocumentUploadPreparing(false) }
+    } else refreshed = await submit(undefined)
     if (refreshed) {
       setDraftDocumentSources([])
       setDocumentUploadError('')
@@ -5547,10 +5586,10 @@ function DiscoverySection({
                                 id="runtime-discovery-documents"
                                 type="file"
                                 className="runtime-workspace__document-upload-input sr-only"
-                                accept={DISCOVERY_DOCUMENT_ACCEPT}
+                                accept={documentAccept(upload.policy)}
                                 multiple
                                 onChange={handleDocumentUploadChange}
-                                disabled={disabled || saving || draftDocumentSources.length > 0 || documentUploadPreparing}
+                                disabled={!upload.policy || disabled || saving || draftDocumentSources.length > 0 || documentUploadPreparing}
                                 aria-labelledby="runtime-discovery-documents-label"
                                 aria-describedby="runtime-discovery-documents-helper"
                               />
@@ -5596,8 +5635,9 @@ function DiscoverySection({
                             </>
                           )}
                           <span className="input-helper" id="runtime-discovery-documents-helper">
-                            {DOCUMENT_EXTRACTION_HELPER_TEXT}
+                            {DOCUMENT_EXTRACTION_HELPER_TEXT} {uploadLimitsLabel(upload.policy)}
                           </span>
+                          {!isInspectionMode && !upload.policy ? <DocumentUploadPolicyRetry read={upload.policyRead} /> : null}
                         </div>
                         {documentUploadPreparing ? (
                           <Status variant="info" size="sm" showIcon>Preparing selected documents</Status>
@@ -6140,6 +6180,8 @@ function RuntimeWorkspace() {
   const { runtimeInstanceId = '' } = useParams()
   const { addToast } = useToaster()
   const { customerId, tenantId } = useTenantContext()
+  const [findRuns] = useLazyGetAcquisitionRunsQuery()
+  const [getRun] = useLazyGetAcquisitionRunQuery()
   const acquisitionScopeKey = JSON.stringify([runtimeInstanceId, customerId, tenantId, getSessionRevision()])
   const acquisitionTrackerRef = useRef(null)
   const [, renderAcquisitionTransport] = useState(0)
@@ -6450,6 +6492,9 @@ function RuntimeWorkspace() {
     || normalizeRuntimeActionToken(renderer?.lifecycle?.runtimeStatus || runtimeInstance?.status) === 'LOCKED'
     || lifecycleStage === 'LOCKED',
   )
+  const fileScope = { runtimeInstanceId, customerId, tenantId, sessionRevision: getSessionRevision() }
+  const policyRead = useGetDocumentUploadPolicyQuery(fileScope, { skip: !isWorkbench || !runtimeStateScopeReady || !runtimeInstanceId || isRuntimeLockedForInspection || isRuntimeLifecycleImmutable })
+  const workbenchUpload = { ...fileScope, basis: runtimeInstance?.updatedAt, policy: readDocumentUploadPolicy(policyRead), policyRead }
   const discoveryMutationDisabledReason = isRuntimeLockedForInspection
     ? LOCKED_RUNTIME_INSPECTION_REASON
     : isRuntimeLifecycleImmutable
@@ -6879,11 +6924,11 @@ function RuntimeWorkspace() {
   const setSectionFeedback = (runtimePath, feedback) => {
     setSectionFeedbackByPath((current) => ({
       ...current,
-      [runtimePath]: feedback,
+      [JSON.stringify([acquisitionScopeKey, runtimePath])]: feedback,
     }))
   }
 
-  const runTrackedAcquisition = async (operation, check = false) => {
+  const runTrackedAcquisition = async (operation, check = false, transfer) => {
     const tracker = acquisitionTrackerRef.current
     if (!tracker || tracker.sessionRevision !== getSessionRevision()) return false
     const attempt = tracker.begin(operation, check)
@@ -6903,12 +6948,23 @@ function RuntimeWorkspace() {
       const original = attempt.operation
       let response
       try {
-        response = await (original.actionKey
-          ? executeRuntimeAction({ ...tracker.scope, actionKey: original.actionKey, body: original.body })
-          : updateRuntimeDiscoveryInputs({ runtimeInstanceId: tracker.scope.runtimeInstanceId, body: original.body })).unwrap()
+        if (attempt.checking) {
+          const acquisitionRun = await readOriginalAcquisitionRun({ scope: tracker.scope, sessionRevision: tracker.sessionRevision,
+            requestKey: original.body.requestKey, findRuns, getRun, owns: isCurrent })
+          response = { data: { acquisitionRun } }
+        } else {
+          const args = { ...tracker.scope, disableAuthReplay: true, body: original.body }
+          if (transfer) transfer.sent = true
+          response = await (original.actionKey ? executeRuntimeAction({ ...args, actionKey: original.actionKey }) : updateRuntimeDiscoveryInputs(args)).unwrap()
+        }
         run = tracker.settle(attempt, response)
       } catch (error) {
-        run = tracker.settle(attempt, error, true)
+        if (transfer && documentCommandRefused(error)) {
+          transfer.refused = true; tracker.refuse(attempt)
+          if (isCurrent()) setDiscoveryFeedback({ variant: 'error', message: formatIntelligenceHubEvidenceError(error) })
+          return false
+        }
+        run = attempt.checking ? null : tracker.settle(attempt, error, true)
         if (isCurrent() && !run) setDiscoveryFeedback({ variant: 'error',
           message: formatIntelligenceHubEvidenceError(error) + ' Original acquisition outcome remains unconfirmed. Check the original request; changed inputs have not been submitted.' })
       }
@@ -6938,7 +6994,7 @@ function RuntimeWorkspace() {
     }
   }
 
-  const handleRefreshDiscoveryEvidence = async ({ acquisitionProfile, documentSources, inputs }) => {
+  const handleRefreshDiscoveryEvidence = async ({ acquisitionProfile, documentSources, transfer, inputs }) => {
     if (acquisitionTrackerRef.current?.pending) {
       setDiscoveryFeedback({ variant: 'error', message: 'Check the original acquisition request before submitting changed inputs.' })
       return false
@@ -6959,7 +7015,7 @@ function RuntimeWorkspace() {
     return runTrackedAcquisition({
       actionKey: discoveryAction ? normalizeRuntimeActionToken(discoveryAction.governedAction || discoveryAction.actionKey) : null,
       body: { acquisitionProfile, ...(documentSources ? { documentSources } : {}), inputs, expectedUpdatedAt },
-    })
+    }, false, transfer)
   }
 
   const handleAcceptDiscovery = async () => {
@@ -7267,47 +7323,93 @@ function RuntimeWorkspace() {
     }
   }
 
-  const handleUploadSectionEvidence = async ({ section, documentSources }) => {
-    const runtimePath = section?.runtimePath
-    if (!runtimePath) return false
-
-    const expectedUpdatedAt = runtimeInstance?.updatedAt
-    if (!expectedUpdatedAt) {
-      setSectionFeedback(runtimePath, {
-        variant: 'error',
-        message: 'Runtime projection is missing its concurrency marker. Refresh and try again.',
-      })
-      return false
-    }
-
-    setUploadingSectionEvidencePath(runtimePath)
-    setSectionFeedback(runtimePath, null)
-
+  const sectionUploadAttempts = useRef(new Map())
+  useLayoutEffect(() => { sectionUploadAttempts.current.clear(); setSectionFeedbackByPath({}) }, [acquisitionScopeKey])
+  const sectionUploadKey = section => JSON.stringify([acquisitionScopeKey, section.runtimePath])
+  const currentUploadView = useRef(null)
+  useLayoutEffect(() => {
+    const view = { scope: acquisitionScopeKey, key: activeWorkspaceKey }
+    currentUploadView.current = view
+    setUploadingSectionEvidencePath('')
+    return () => { if (currentUploadView.current === view) currentUploadView.current = null }
+  }, [acquisitionScopeKey, activeWorkspaceKey])
+  const checkSectionUpload = async section => {
+    const attempt = sectionUploadAttempts.current.get(sectionUploadKey(section))
+    const view = currentUploadView.current
+    const owns = () => Boolean(view && currentUploadView.current === view && getSessionRevision() === attempt?.sessionRevision)
+    if (!attempt || !owns()) return false
+    const expected = attempt.sectionDocumentIds
+    setUploadingSectionEvidencePath(section.runtimePath)
     try {
-      await updateRuntimeSectionEvidence({
-        runtimeInstanceId,
-        body: {
-          runtimePath,
-          sectionKey: section?.sectionKey || section?.key,
-          documentSources,
-          expectedUpdatedAt,
-        },
-      }).unwrap()
-      setSectionFeedback(runtimePath, {
-        variant: 'success',
-        message: 'Evidence extracted.',
-      })
-      await refetch()
-      return true
-    } catch (uploadError) {
-      setSectionFeedback(runtimePath, {
-        variant: 'error',
-        message: formatSectionSupportingFileError(uploadError),
-      })
+      const refreshed = await refetch()
+      if (!owns()) return false
+      const fresh = !refreshed?.error && getRendererPayload(refreshed?.data)
+      const runtime = fresh?.runtimeInstance
+      const scopeMatches = info => Boolean(info && info.id === attempt.runtimeId && info.customerId === customerId
+        && info.tenantId === tenantId && info.runtimeInstanceKey === attempt.runtimeKey)
+      let verified = false
+      if (scopeMatches(runtime) && runtime.updatedAt && runtime.updatedAt !== attempt.beforeStamp) {
+        const entry = fresh.sections?.find(row => (row.sectionKey || row.key) === attempt.sectionKey && row.runtimePath === section.runtimePath)
+        let stored = entry?.sectionEvidence?.documents
+        let evidence = entry?.sectionEvidence?.evidenceObjects
+        if (selectedRuntimeStateSectionKey && !matchRecordedSectionUpload(attempt.references, expected, stored, evidence, attempt.sectionKey, section.runtimePath)) {
+          const read = await refetchRuntimeStateSection()
+          if (!owns()) return false
+          const detail = !read?.error && getRuntimeStateSectionDetailPayload(read.data, { sectionKey: selectedRuntimeStateSectionKey, stateVersion: runtime.stateVersion })
+          const control = read?.data?.data?.control ?? read?.data?.control
+          if (scopeMatches(control) && detail?.sectionDetail?.lineage?.runtimePath === section.runtimePath) {
+            stored = detail.sectionDetail.additionalEvidence?.documents; evidence = detail.sectionDetail.evidenceObjects
+          }
+        }
+        verified = matchRecordedSectionUpload(attempt.references, expected, stored, evidence, attempt.sectionKey, section.runtimePath)
+      }
+      if (verified) sectionUploadAttempts.current.delete(sectionUploadKey(section))
+      setSectionFeedback(section.runtimePath, { variant: verified ? 'success' : 'warning',
+        message: verified ? 'Evidence extracted. Current section receipts and pending evidence verified.'
+          : 'The original extraction could not be verified. Check this section again before submitting another batch.' })
+      return verified
+    } catch {
+      if (owns()) setSectionFeedback(section.runtimePath, { variant: 'warning', message: 'The original extraction could not be verified. Check this section again.' })
       return false
-    } finally {
-      setUploadingSectionEvidencePath('')
-    }
+    } finally { if (owns()) setUploadingSectionEvidencePath('') }
+  }
+
+  const handleUploadSectionEvidence = async ({ section, documentSources, transfer }) => {
+    const runtimePath = section?.runtimePath
+    const sectionKey = section?.sectionKey || section?.key
+    const expectedUpdatedAt = runtimeInstance?.updatedAt
+    if (!runtimePath || !expectedUpdatedAt || sectionUploadAttempts.current.has(sectionUploadKey(section))) return false
+    const view = currentUploadView.current
+    const sessionRevision = getSessionRevision()
+    const owns = () => Boolean(view && view === currentUploadView.current && sessionRevision === getSessionRevision())
+    if (!owns()) return false
+    const attempt = { references: documentSources, sectionDocumentIds: transfer.sectionDocumentIds, sessionRevision,
+      runtimeKey: runtimeInstance.runtimeInstanceKey, runtimeId: runtimeInstance.id, sectionKey, beforeStamp: expectedUpdatedAt }
+    sectionUploadAttempts.current.set(sectionUploadKey(section), attempt)
+    setUploadingSectionEvidencePath(runtimePath); setSectionFeedback(runtimePath, null)
+    try {
+      transfer.sent = true
+      const response = await updateRuntimeSectionEvidence({ runtimeInstanceId, customerId, tenantId, disableAuthReplay: true,
+        body: { runtimePath, sectionKey, documentSources, expectedUpdatedAt } }).unwrap()
+      if (!owns()) return false
+      if (!attempt.sectionDocumentIds.length) {
+        const payload = getRendererPayload(response)
+        const prior = section.sectionEvidence?.documents
+        if (payload?.runtimeInstance?.id === attempt.runtimeId && payload.runtimeInstance.runtimeInstanceKey === attempt.runtimeKey
+          && payload.section?.sectionKey === sectionKey && payload.section.runtimePath === runtimePath && Array.isArray(prior)) {
+          const added = payload.section.sectionEvidence?.documents?.filter(row => !prior.some(old => old.sectionDocumentId === row.sectionDocumentId)) || []
+          if (added.length === documentSources.length && matchSectionUploadDocuments(documentSources, added.map(row => row.sectionDocumentId), added)) {
+            attempt.sectionDocumentIds = added.map(row => row.sectionDocumentId)
+          }
+        }
+      }
+      return await checkSectionUpload(section)
+    } catch (error) {
+      transfer.refused = documentCommandRefused(error)
+      if (transfer.refused) sectionUploadAttempts.current.delete(sectionUploadKey(section))
+      if (owns()) setSectionFeedback(runtimePath, { variant: 'error', message: formatSectionSupportingFileError(error) })
+      return false
+    } finally { if (owns()) setUploadingSectionEvidencePath('') }
   }
 
   const handleClearSectionEvidence = async ({ section }) => {
@@ -8337,7 +8439,7 @@ function RuntimeWorkspace() {
         <main className="runtime-workspace__main" aria-label="Guided execution sections">
           {acquisitionTrackerRef.current?.pending ? (
             <Card><Card.Body>
-              <p>An original acquisition request is pending. Checking it resends its original inputs; current changes are not submitted.</p>
+              <p>An original acquisition request is pending. Check its recorded Run to see whether the revision was saved.</p>
               <Button type="button" disabled={savingDiscovery} onClick={() => runTrackedAcquisition(null, true)}>Check original acquisition request</Button>
             </Card.Body></Card>
           ) : null}
@@ -8346,6 +8448,8 @@ function RuntimeWorkspace() {
           {activeWorkspaceKey === DISCOVERY_NAV_KEY ? (
             <DiscoverySection
               key={`discovery-${acquisitionScopeKey}`}
+              upload={workbenchUpload}
+              originalRequestPending={Boolean(acquisitionTrackerRef.current?.pending)}
               activity={activity}
               customerId={customerId}
               discovery={discovery}
@@ -8393,7 +8497,10 @@ function RuntimeWorkspace() {
           ) : activeSection ? (
             <ul className="runtime-workspace__section-list" aria-label="Runtime section cards">
               <RuntimeSection
-                key={`${activeSection.key ?? activeSection.runtimePath}-${stringifyValue(activeSection.value)}`}
+                key={`${acquisitionScopeKey}-${activeSection.key ?? activeSection.runtimePath}-${stringifyValue(activeSection.value)}`}
+                upload={workbenchUpload}
+                originalUploadPending={sectionUploadAttempts.current.has(sectionUploadKey(activeSection))}
+                onCheckSectionUpload={checkSectionUpload}
                 id={getSectionDomId(activeSection, activeSectionIndex)}
                 acceptingRuntimePath={acceptingRuntimePath}
                 section={activeSection}
@@ -8406,7 +8513,7 @@ function RuntimeWorkspace() {
                 discovery={discovery}
                 disabled={savingRuntimePath === activeSection.runtimePath}
                 executingActionKey={executingActionKey}
-                feedback={sectionFeedbackByPath[activeSection.runtimePath]}
+                feedback={sectionFeedbackByPath[JSON.stringify([acquisitionScopeKey, activeSection.runtimePath])]}
                 generationActions={sectionActionByKey}
                 lockedInspection={isRuntimeLockedForInspection}
                 onAcceptSection={handleAcceptSection}

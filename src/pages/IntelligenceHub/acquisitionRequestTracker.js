@@ -32,5 +32,6 @@ export const createAcquisitionRequestTracker = (scope, sessionRevision) => {
       return run
     },
     release(attempt) { if (pending === attempt.operation || !pending) inFlight = false },
+    refuse(attempt) { if (pending === attempt.operation && !attempt.checking) pending = null },
   }
 }

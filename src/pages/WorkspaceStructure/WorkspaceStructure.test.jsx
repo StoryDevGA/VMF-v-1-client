@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { uploadPolicyRead, stagedDocumentReferences, testSectionDocumentId } from '../../test/documentUploadFixtures.js'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,9 +8,12 @@ import { readUnderstandingCatalogue, readUnderstandingBasis, readRevisionContinu
 import { readGraphInspection } from '../IntelligenceHub/intelligenceGraphModel.js'
 import { clearTokens, getSessionRevision } from '../../utils/tokenStorage.js'
 
-const calls = vi.hoisted(() => ({ execute: vi.fn(), accept: vi.fn(), mutate: vi.fn(), upload: vi.fn(), review: vi.fn(), renderer: vi.fn(), bootstrap: vi.fn(), section: vi.fn(), availability: vi.fn() }))
+const calls = vi.hoisted(() => ({ release: vi.fn(), transfer: vi.fn(), policy: vi.fn(), find: vi.fn(), getRun: vi.fn(), execute: vi.fn(), accept: vi.fn(), mutate: vi.fn(), upload: vi.fn(), review: vi.fn(), renderer: vi.fn(), bootstrap: vi.fn(), section: vi.fn(), availability: vi.fn() }))
 vi.mock('../IntelligenceHub/PostLockAvailability.jsx', () => ({ default: props => { calls.availability(props); return <p>Availability read boundary</p> } }))
+vi.mock('../../utils/documentUploads.js', async importOriginal => ({ ...await importOriginal(), releaseDocumentUploads: (...args) => calls.release(...args), uploadDocuments: (...args) => calls.transfer(...args) }))
 vi.mock('../../store/api/runtimeInstanceApi.js', () => ({
+  useGetDocumentUploadPolicyQuery: (...args) => calls.policy(...args),
+  useLazyGetAcquisitionRunsQuery: () => [calls.find], useLazyGetAcquisitionRunQuery: () => [calls.getRun],
   useGetRuntimeRendererQuery: (...args) => calls.renderer(...args),
   useGetRuntimeStateBootstrapQuery: (...args) => calls.bootstrap(...args),
   useGetRuntimeStateSectionSummaryQuery: (...args) => calls.section(...args),
@@ -53,6 +57,9 @@ const mount = (f, overrides = {}, current = false) => {
   return render(<MemoryRouter><ScopedStructure scope={scope} session={getSessionRevision()} canUpdate search={new URLSearchParams('sectionView=understanding')} setSearch={vi.fn()} {...overrides} /></MemoryRouter>)
 }
 beforeEach(() => {
+  calls.policy.mockReset().mockReturnValue(uploadPolicyRead)
+  calls.transfer.mockReset().mockImplementation(stagedDocumentReferences)
+
   vi.clearAllMocks(); calls.execute.mockImplementation(() => ({ unwrap: () => Promise.resolve({}) })); calls.accept.mockImplementation(() => ({ unwrap: () => Promise.resolve({}) }))
 })
 
@@ -192,7 +199,11 @@ describe('Modern individual section evidence review', () => {
 describe('Modern section supporting files', () => {
   const file = (name = 'fixture.txt', text = 'Synthetic section evidence only') => new File([text], name, { type: 'text/plain' })
   const context = (f = fixture(), overrides = {}) => mount(f, { search: new URLSearchParams('sectionView=context'), ...overrides })
-  const choose = async (files) => { fireEvent.change(screen.getByLabelText(/^Supporting files/), { target: { files } }); await screen.findByText(/files staged locally/); await vi.waitFor(() => expect(screen.getByLabelText(/^Supporting files/)).not.toBeDisabled()) }
+  const choose = async files => {
+    const picker = screen.getByLabelText(/^Supporting files/)
+    fireEvent.change(picker, { target: { files } })
+    await waitFor(() => expect(picker).toBeEnabled())
+  }
   it('appends distinct selections, ignores duplicate bytes and removes only staged files', async () => {
     context(); await choose([file()]); await choose([file(), file('second.txt')])
     expect(screen.getByText(/^2 of 5/)).toBeInTheDocument()
@@ -204,7 +215,7 @@ describe('Modern section supporting files', () => {
     context(); await choose([file()]); await choose([new File(['no'], 'bad.exe', { type: 'application/octet-stream' })])
     expect(screen.getByRole('alert')).toHaveTextContent('not a supported')
     await choose(Array.from({ length: 5 }, (_, i) => file(`${i}.txt`)))
-    expect(screen.getByRole('alert')).toHaveTextContent('up to five')
+    expect(screen.getByRole('alert')).toHaveTextContent('up to 5')
     expect(screen.getByText(/^1 of 5/)).toBeInTheDocument()
   })
   it.each([ { canUpdate: false }, { locked: true } ])('disables locked or unauthorized intake %j', overrides => {
@@ -217,10 +228,12 @@ describe('Modern section supporting files', () => {
     context(); await choose([file()]); calls.upload.mockReturnValue({ unwrap: () => Promise.reject({ status: 409, data: { message: 'Changed basis' } }) })
     await userEvent.click(screen.getByRole('button', { name: 'Extract supporting files' }))
     expect(calls.upload).not.toHaveBeenCalled()
+    expect(calls.transfer).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: 'Confirm extraction' }))
     await screen.findByText(/Refresh and inspect before another command/)
     expect(calls.upload).toHaveBeenCalledTimes(1)
-    expect(calls.upload.mock.calls[0][0]).toMatchObject({ runtimeInstanceId: scope.runtimeInstanceId, body: { sectionKey: 'customer-context', runtimePath: 'framework_state.sections.customer_context', expectedUpdatedAt: stamp, documentSources: [{ assetType: 'SECTION_SUPPORTING_FILE', fileName: 'fixture.txt' }] } })
+    expect(calls.transfer).toHaveBeenCalledWith(expect.any(Array), scope, 'section', 'customer-context', expect.any(Function), expect.any(AbortSignal), undefined)
+    expect(calls.upload.mock.calls[0][0]).toMatchObject({ runtimeInstanceId: scope.runtimeInstanceId, body: { sectionKey: 'customer-context', runtimePath: 'framework_state.sections.customer_context', expectedUpdatedAt: stamp, documentSources: [{ assetType: 'CUSTOMER_DOCUMENT', uploadId: expect.any(String), fileName: 'fixture.txt' }] } })
     expect(screen.getByText(/^1 of 5/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Extract supporting files' })).toBeDisabled()
   })
@@ -233,11 +246,11 @@ describe('Modern section supporting files', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Keep editing' })); expect(screen.getByText(/^1 of 5/)).toBeInTheDocument()
   })
   it('reports success only after exact fresh native receipts and pending evidence, then clears the batch', async () => {
-    const f = fixture(); context(f); await choose([file()])
+    const f = fixture(), selected = new File(['parameterized'], 'fixture.txt', { type: 'text/plain;charset=utf-8' }); context(f); await choose([selected])
     const after = fixture('v2', '2026-10-11T17:00:00Z')
-    const doc = { sectionDocumentId: 'doc1', sourceId: 'doc1', fileName: 'fixture.txt', sizeBytes: file().size, mimeType: 'text/plain', status: 'PROCESSED', uploadedAt: '2026-10-11T17:00:00Z', uploadedBy: 'actor1' }
+    const doc = { sectionDocumentId: testSectionDocumentId, sourceId: testSectionDocumentId, fileName: 'fixture.txt', sizeBytes: selected.size, mimeType: 'text/plain', status: 'PROCESSED', uploadedAt: '2026-10-11T17:00:00Z', uploadedBy: 'actor1' }
     after.detail.section.sectionDetail.additionalEvidence.documents = [doc]
-    after.detail.section.sectionDetail.evidenceObjects = [{ evidenceObjectId: 'e1', sourceId: 'doc1', reviewStatus: 'PENDING', sectionKey: 'customer-context', runtimePath: f.renderer.sections[0].runtimePath }]
+    after.detail.section.sectionDetail.evidenceObjects = [{ evidenceObjectId: 'e1', sourceId: testSectionDocumentId, reviewStatus: 'PENDING', sectionKey: 'customer-context', runtimePath: f.renderer.sections[0].runtimePath }]
     calls.renderer.mockReturnValue({ data: f.renderer, refetch: vi.fn().mockResolvedValue({ data: after.renderer }) })
     calls.bootstrap.mockReturnValue({ data: f.bootstrap, refetch: vi.fn().mockResolvedValue({ data: after.bootstrap }) })
     calls.section.mockReturnValue({ data: f.detail, refetch: vi.fn().mockResolvedValue({ data: after.detail }) })
@@ -251,6 +264,41 @@ describe('Modern section supporting files', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Extract supporting files' })); await userEvent.click(screen.getByRole('button', { name: 'Confirm extraction' }))
     await screen.findByText(/current result could not be verified/)
     expect(screen.getByText(/^1 of 5/)).toBeInTheDocument(); expect(screen.getByRole('button', { name: 'Generate section' })).toBeDisabled()
+  })
+  it('recovers a lost PATCH only from the previously issued section document ID', async () => {
+    const f = fixture(), selected = new File(['parameterized'], 'fixture.txt', { type: 'text/plain;charset=utf-8' }); context(f); await choose([selected])
+    calls.upload.mockReturnValue({ unwrap: () => Promise.reject({ status: 502 }) })
+    await userEvent.click(screen.getByRole('button', { name: 'Extract supporting files' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm extraction' }))
+    await screen.findByText(/Refresh and inspect before another command/)
+    const after = fixture('v2', '2026-10-11T17:00:00Z')
+    const setReceipt = id => {
+      after.detail.section.sectionDetail.additionalEvidence.documents = [{ sectionDocumentId: id, sourceId: id,
+        fileName: file().name, sizeBytes: selected.size, mimeType: 'text/plain', status: 'PROCESSED', uploadedAt: '2026-10-11T17:00:00Z', uploadedBy: 'actor1' }]
+      after.detail.section.sectionDetail.evidenceObjects = [{ evidenceObjectId: 'new-id', sourceId: id, reviewStatus: 'PENDING',
+        sectionKey: 'customer-context', runtimePath: f.renderer.sections[0].runtimePath }]
+    }
+    const refetch = (read, data) => read.mock.results.at(-1).value.refetch.mockResolvedValue({ data })
+    refetch(calls.renderer, after.renderer); refetch(calls.bootstrap, after.bootstrap); refetch(calls.section, after.detail)
+    setReceipt('section_document_bbbbbbbbbbbbbbbb')
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh section basis' }))
+    expect(await screen.findByText(/original extraction could not be verified/i)).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Extract supporting files' })).toBeDisabled()
+    setReceipt(testSectionDocumentId)
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh section basis' }))
+    expect(await screen.findByText(/original extraction is verified/i)).toBeVisible()
+    expect(calls.upload).toHaveBeenCalledOnce(); expect(calls.transfer).toHaveBeenCalledOnce()
+    expect(calls.release).not.toHaveBeenCalled()
+  })
+  it('releases references after a known no-evidence refusal and preserves the original reason', async () => {
+    context(); await choose([file()])
+    calls.upload.mockReturnValue({ unwrap: () => Promise.reject({ status: 422, data: { error: { code: 'VALIDATION_FAILED',
+      message: 'Section supporting files did not produce reviewable evidence.', details: { reason: 'RUNTIME_ACTION_NOT_AVAILABLE' } } } }) })
+    await userEvent.click(screen.getByRole('button', { name: 'Extract supporting files' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm extraction' }))
+    expect(await screen.findByText(/did not produce reviewable evidence/)).toBeVisible()
+    expect(calls.release).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: 'Extract supporting files' })).toBeEnabled()
   })
   it('does not silently restamp a staged batch after refreshed authority changes', async () => {
     const f = fixture(); const view = context(f); await choose([file()])
@@ -274,14 +322,14 @@ describe('Modern section supporting files', () => {
   })
   it('ignores file preparation completing after unmount and protects navigation while preparing', async () => {
     let reader
-    const spy = vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function () { reader = this })
+    const spy = vi.spyOn(FileReader.prototype, 'readAsArrayBuffer').mockImplementation(function () { reader = this })
     try {
       const draftState = vi.fn(), view = context(fixture(), { onDraftState: draftState })
       fireEvent.change(screen.getByLabelText(/^Supporting files/), { target: { files: [file()] } })
       expect(screen.getByLabelText(/^Supporting files/)).toBeDisabled()
       expect(draftState.mock.calls.at(-1)[0].busy).toBe(true)
       view.unmount(); const count = draftState.mock.calls.length
-      Object.defineProperty(reader, 'result', { value: 'data:text/plain;base64,YWJj' })
+      Object.defineProperty(reader, 'result', { value: new Uint8Array([1]).buffer })
       await act(async () => { reader.onload() })
       expect(draftState).toHaveBeenCalledTimes(count); expect(calls.upload).not.toHaveBeenCalled()
     } finally { spy.mockRestore() }

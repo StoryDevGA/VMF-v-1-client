@@ -60,31 +60,60 @@ export function verifiedSectionEvidenceReview(before, after, command, response) 
 }
 
 // Transport success is insufficient: check exact newly persisted receipts and pending evidence.
-export function verifiedSectionFileUpload(before, after, documents, response) {
+const extractedMime = mime => typeof mime === 'string' ? mime.trim().toLowerCase().split(';', 1)[0] : null
+const matchesFileMetadata = (row, document) => row.fileName === document.fileName && row.sizeBytes === document.sizeBytes
+  && typeof row.mimeType === 'string' && extractedMime(row.mimeType) === extractedMime(document.mimeType)
+
+export function matchSectionUploadDocuments(documents, ids, stored) {
+  return Array.isArray(stored) && Array.isArray(ids) && documents.length > 0 && ids.length === documents.length
+    && ids.every((id, index) => typeof id === 'string' && id && ids.indexOf(id) === index
+      && stored.filter(row => row.sectionDocumentId === id).length === 1
+      && stored.some(row => row.sectionDocumentId === id && row.sourceId === id && row.status === 'PROCESSED'
+        && matchesFileMetadata(row, documents[index])))
+}
+
+export function matchRecordedSectionUpload(references, ids, stored, evidence, sectionKey, runtimePath) {
+  return matchSectionUploadDocuments(references, ids, stored) && Array.isArray(evidence)
+    && ids.every(id => evidence.some(row => row.sourceId === id && row.reviewStatus === 'PENDING'
+      && row.sectionKey === sectionKey && row.runtimePath === runtimePath))
+}
+
+export function recoveredSectionFileUpload(attempt, after) {
+  if (!after) return false
+  const before = attempt.before, { sectionKey, runtimePath } = before.section
+  if (!attempt.sectionDocumentIds.length) return Boolean(attempt.response && verifiedSectionFileUpload(before, after, attempt.references, attempt.response))
+  return ['id', 'runtimeInstanceKey', 'customerId', 'tenantId', 'packageId'].every(key => before.renderer.runtimeInstance[key]
+    && before.renderer.runtimeInstance[key] === after.renderer?.runtimeInstance?.[key])
+    && after.section?.sectionKey === sectionKey && after.section.runtimePath === runtimePath && after.expectedUpdatedAt !== before.expectedUpdatedAt
+    && matchRecordedSectionUpload(attempt.references, attempt.sectionDocumentIds, sectionDocuments(after), sectionEvidence(after), sectionKey, runtimePath)
+}
+
+export function verifiedSectionFileUpload(before, after, documents, response, ids = []) {
   const payload = getHubPayload(response), old = sectionDocuments(before), current = sectionDocuments(after)
   const evidence = sectionEvidence(after), previousEvidence = sectionEvidence(before)
   if (!after?.editable || !old || !current || !evidence || !previousEvidence
     || !['id', 'runtimeInstanceKey', 'customerId', 'tenantId', 'packageId'].every(key => before.renderer?.runtimeInstance?.[key]
       && before.renderer.runtimeInstance[key] === after.renderer?.runtimeInstance?.[key])
     || !documents.length || after.expectedUpdatedAt === before.expectedUpdatedAt
-    || payload?.runtimeInstance?.id !== after.renderer.runtimeInstance.id
-    || payload.runtimeInstance.runtimeInstanceKey !== after.renderer.runtimeInstance.runtimeInstanceKey
-    || payload.runtimeInstance.updatedAt !== after.expectedUpdatedAt
-    || payload.section?.sectionKey !== before.section.sectionKey
-    || payload.section.runtimePath !== before.section.runtimePath
+    || (response ? payload?.runtimeInstance?.id !== after.renderer.runtimeInstance.id
+      || payload.runtimeInstance.runtimeInstanceKey !== after.renderer.runtimeInstance.runtimeInstanceKey
+      || payload.runtimeInstance.updatedAt !== after.expectedUpdatedAt
+      || payload.section?.sectionKey !== before.section.sectionKey
+      || payload.section.runtimePath !== before.section.runtimePath : !ids.length)
     || after.section.sectionKey !== before.section.sectionKey
     || after.section.runtimePath !== before.section.runtimePath
     || !['input', 'generated', 'accepted', 'state'].every(key => sameSectionInput(before.detail[key], after.detail[key]))) return false
   const added = current.filter(row => !old.some(item => item.sectionDocumentId === row.sectionDocumentId))
   const addedEvidence = evidence.filter(row => !previousEvidence.some(item => item.evidenceObjectId === row.evidenceObjectId))
-  const receipts = payload.section.sectionEvidence?.documents
-  const matches = (row, document) => row.fileName === document.fileName && row.sizeBytes === document.sizeBytes && row.mimeType === document.mimeType
-  return Array.isArray(receipts) && added.length === documents.length && new Set(added.map(row => row.sectionDocumentId)).size === documents.length
+  const receipts = payload?.section?.sectionEvidence?.documents
+  return (!ids.length || matchSectionUploadDocuments(documents, ids, added))
+    && (!response || Array.isArray(receipts)) && added.length === documents.length && new Set(added.map(row => row.sectionDocumentId)).size === documents.length
     && old.every(row => current.some(item => sameSectionInput(item, row)))
     && previousEvidence.every(row => evidence.some(item => sameSectionInput(item, row)))
-    && documents.every(document => added.filter(row => matches(row, document)).length === documents.filter(item => matches(item, document)).length)
+    && documents.every(document => added.filter(row => matchesFileMetadata(row, document)).length
+      === documents.filter(item => matchesFileMetadata(item, document)).length)
     && added.every(row => row.sectionDocumentId && row.sourceId && row.uploadedBy && Number.isFinite(Date.parse(row.uploadedAt))
-      && row.status === 'PROCESSED' && receipts.some(receipt => receipt.sectionDocumentId === row.sectionDocumentId && receipt.sourceId === row.sourceId)
+      && row.status === 'PROCESSED' && (!response || receipts.some(receipt => receipt.sectionDocumentId === row.sectionDocumentId && receipt.sourceId === row.sourceId))
       && addedEvidence.some(item => item.sourceId === row.sourceId))
     && addedEvidence.every(row => row.evidenceObjectId && row.reviewStatus === 'PENDING'
       && row.sectionKey === before.section.sectionKey && row.runtimePath === before.section.runtimePath

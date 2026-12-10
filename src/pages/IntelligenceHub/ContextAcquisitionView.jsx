@@ -5,6 +5,7 @@ import { Button, ButtonGroup } from '../../components/Button'
 import { Card } from '../../components/Card'
 import { Fieldset } from '../../components/Fieldset'
 import { Dialog } from '../../components/Dialog'
+import { DocumentUploadPolicyRetry } from '../../components/DocumentUploadPolicyRetry/DocumentUploadPolicyRetry.jsx'
 import { FiArrowLeft, FiArrowRight, FiArrowUpRight, FiLock, FiPlus } from 'react-icons/fi'
 import { Input } from '../../components/Input'
 import { Select } from '../../components/Select'
@@ -13,8 +14,9 @@ import { Tickbox } from '../../components/Tickbox'
 import { CUSTOMER_RESEARCH_ACCEPT, emptyCustomerResearchFields, customerResearchFileProblem,
   readCustomerResearchDeclaration, readCustomerReportUrl } from '../../utils/customerSuppliedResearch.js'
 import { DISCOVERY_ACQUISITION_PROFILE_OPTIONS, DISCOVERY_ACQUISITION_PROFILE_GUIDANCE } from '../../constants/discoveryAcquisitionProfiles.js'
-import { buildEmptyDiscoveryDraftInputs, normalizeWebsiteSourceDrafts, buildDiscoveryInputsPayload, buildDiscoveryContextReadiness, buildDiscoveryDocumentSource, DISCOVERY_DOCUMENT_ACCEPT, DISCOVERY_DOCUMENT_MAX_COUNT, DISCOVERY_WEBSITE_SOURCE_MAX_COUNT, DOCUMENT_EXTRACTION_HELPER_TEXT, DOCUMENT_EXTRACTION_STORAGE_NOTE, formatDocumentSize, formatIntelligenceHubEvidenceError } from '../../utils/discoveryAcquisition.js'
-import { useExecuteRuntimeActionMutation, useUpdateRuntimeDiscoveryInputsMutation, useGetResearchConfigurationQuery } from '../../store/api/runtimeInstanceApi.js'
+import { buildEmptyDiscoveryDraftInputs, normalizeWebsiteSourceDrafts, buildDiscoveryInputsPayload, buildDiscoveryContextReadiness, DISCOVERY_DOCUMENT_MAX_COUNT, DISCOVERY_WEBSITE_SOURCE_MAX_COUNT, DOCUMENT_EXTRACTION_STORAGE_NOTE, formatDocumentSize, formatIntelligenceHubEvidenceError } from '../../utils/discoveryAcquisition.js'
+import { documentAccept, documentCommandRefused, prepareDocumentSelection, readDocumentUploadPolicy, releaseDocumentUploads, unavailableUploadPolicy, uploadDocuments, uploadLimitsLabel } from '../../utils/documentUploads.js'
+import { useExecuteRuntimeActionMutation, useUpdateRuntimeDiscoveryInputsMutation, useGetResearchConfigurationQuery, useGetDocumentUploadPolicyQuery, useLazyGetAcquisitionRunsQuery, useLazyGetAcquisitionRunQuery } from '../../store/api/runtimeInstanceApi.js'
 import { PUBLIC_RESEARCH_SOURCES, readSavedResearchConfiguration, researchContextSnapshot } from './publicResearchConfiguration.js'
 import { getSessionRevision, subscribeToSession } from '../../utils/tokenStorage.js'
 import AcquisitionRunHistory from './AcquisitionRunHistory.jsx'
@@ -22,7 +24,7 @@ import CustomerResearchPrompt from './CustomerResearchPrompt.jsx'
 import DirectWebResearchPanel from './DirectWebResearchPanel.jsx'
 import PostLockSubmissionPanel from './PostLockSubmissionPanel.jsx'
 import { sourceProcessingLabel, sourceProcessingExplanation } from './sourceSummaryModel.js'
-import { acquisitionRunFromResponse, acquisitionRunFromError, acquisitionRunLabel, isControlledAcquisitionRun, isProviderFreeSearchRun, isPublicResearchRun } from './acquisitionRunContract.js'
+import { readOriginalAcquisitionRun, acquisitionRunFromResponse, acquisitionRunFromError, acquisitionRunLabel, isControlledAcquisitionRun, isProviderFreeSearchRun, isPublicResearchRun } from './acquisitionRunContract.js'
 
 const draftFrom = (discovery) => ({ ...buildEmptyDiscoveryDraftInputs(), ...discovery?.inputValues, websiteSources: normalizeWebsiteSourceDrafts(discovery?.inputValues || {}) })
 
@@ -36,6 +38,8 @@ function ScopedContextAcquisitionView({ sessionRevision, discovery, renderer, au
   const [params] = useSearchParams()
   const [execute] = useExecuteRuntimeActionMutation()
   const [updateInputs] = useUpdateRuntimeDiscoveryInputsMutation()
+  const [findRuns] = useLazyGetAcquisitionRunsQuery()
+  const [getRun] = useLazyGetAcquisitionRunQuery()
   const [draft, setDraft] = useState(() => draftFrom(discovery))
   const [editor, setEditor] = useState(null)
   const [websiteAddress, setWebsiteAddress] = useState('')
@@ -71,6 +75,11 @@ function ScopedContextAcquisitionView({ sessionRevision, discovery, renderer, au
   const [retryFrom, setRetryFrom] = useState(null)
   const request = useRef(null)
   const scope = { runtimeInstanceId, customerId, tenantId }
+  const policyRead = useGetDocumentUploadPolicyQuery({ ...scope, sessionRevision }, {
+    skip: !active || locked || !authority?.canAcquire || !runtimeInstanceId || !customerId || !tenantId,
+  })
+  const uploadPolicy = readDocumentUploadPolicy(policyRead)
+  const uploadController = useRef(null)
   const inFlight = useRef(false)
   const generation = useRef(0)
   const currentActive = useRef(active)
@@ -127,6 +136,9 @@ function ScopedContextAcquisitionView({ sessionRevision, discovery, renderer, au
   const stale = basis !== stamp
   const action = selectAcquisitionAction(renderer, discovery)
   const editable = Boolean(briefAvailable && authority?.canAcquire === true && !locked && !loading && active)
+  const selectionController = useRef(null)
+  useLayoutEffect(() => () => { uploadController.current?.abort(); selectionController.current?.abort() },
+    [editable, stamp, action?.actionKey, action?.enabled, sessionRevision])
   const readiness = buildDiscoveryContextReadiness(draft, { acquisitionProfile: profile, documentCount: urlReport ? 1 : documents.length })
   const documentAttempt = discovery?.acquisition?.documentAcquisition?.latestAttempt
   const websiteAttempt = discovery?.acquisition?.websiteAcquisition
@@ -164,7 +176,7 @@ function ScopedContextAcquisitionView({ sessionRevision, discovery, renderer, au
           : stale ? 'The revision changed. Discard local changes and load the current brief before acquiring.'
             : blocked ? 'Refresh and inspect the current sources before retrying acquisition.'
               : websiteAddress.trim() ? 'Stage or clear the website address before acquiring.'
-                : fileError || (reportMode ? reportProblem : action && action.enabled !== true ? action.disabledReason || 'The delivered acquisition action is unavailable.' : readiness.reason)
+                : fileError || (documents.length && !uploadPolicy ? unavailableUploadPolicy : '') || (reportMode ? reportProblem : action && action.enabled !== true ? action.disabledReason || 'The delivered acquisition action is unavailable.' : readiness.reason)
   const controlsDisabled = !editable || busy || preparing || stale || blocked
   const promptSettings = configurationReady && configurationData.currency === 'CURRENT_BASIS' && savedConfiguration
     && Object.entries(researchContextSnapshot(savedDraft)).every(([key, value]) => savedConfiguration.context[key] === value)
@@ -182,6 +194,8 @@ function ScopedContextAcquisitionView({ sessionRevision, discovery, renderer, au
     const files = Array.from(event.target.files || [])
     if (!files.length || !ownsResearchCommand() || !currentActive.current || controlsDisabled || inFlight.current || preparingRef.current || urlReport) return
     const operation = ++preparation.current
+    const controller = new AbortController()
+    selectionController.current = controller
     preparingRef.current = true; setPreparing(true); setFileError('')
     try {
       if (reportMode) {
@@ -189,20 +203,14 @@ function ScopedContextAcquisitionView({ sessionRevision, discovery, renderer, au
         const problem = documents.length ? 'Clear the selected report before choosing another.' : customerResearchFileProblem(files)
         if (problem) throw new Error(problem)
       }
-      const prepared = [...documents]
-      for (const file of files) {
-        const document = await buildDiscoveryDocumentSource(file)
-        if (!isCurrent() || preparation.current !== operation || !currentActive.current) return
-        const duplicate = prepared.some(existing => existing.fileName === document.fileName
-          && existing.mimeType === document.mimeType && existing.sizeBytes === document.sizeBytes
-          && existing.contentBase64 === document.contentBase64)
-        if (!duplicate) prepared.push(document)
-        if (prepared.length > DISCOVERY_DOCUMENT_MAX_COUNT) throw new Error(`Select up to ${DISCOVERY_DOCUMENT_MAX_COUNT} documents per acquisition.`)
-      }
-      if (isCurrent() && preparation.current === operation) { setDocuments(prepared); setDirty(true) }
+      const ownsSelection = () => isCurrent() && preparation.current === operation && currentActive.current && !controller.signal.aborted
+      if (!uploadPolicy) throw new Error(unavailableUploadPolicy)
+      const prepared = await prepareDocumentSelection(documents, files, uploadPolicy, ownsSelection)
+      if (ownsSelection()) { setDocuments(prepared); setDirty(true) }
     } catch (error) {
-      if (isCurrent() && preparation.current === operation) setFileError(error.message)
+      if (isCurrent() && preparation.current === operation && !controller.signal.aborted) setFileError(error.message)
     } finally {
+      if (selectionController.current === controller) selectionController.current = null
       if (isCurrent() && preparation.current === operation) { preparingRef.current = false; setPreparing(false); if (fileInput.current) fileInput.current.value = '' }
     }
   }
@@ -219,6 +227,7 @@ function ScopedContextAcquisitionView({ sessionRevision, discovery, renderer, au
     setBusy(true)
     try {
       const refreshed = await refresh()
+      if (!uploadPolicy && editable && isCurrent()) await policyRead.refetch()
       if (!isCurrent()) return
       if (generation.current !== operationGeneration || !currentActive.current) {
         setBlocked(true); setFeedback({ message: 'Context changed while refreshing. Refresh current acquisition data again before continuing.' }); return
@@ -227,17 +236,35 @@ function ScopedContextAcquisitionView({ sessionRevision, discovery, renderer, au
       else if (isCurrent()) setFeedback({ error: true, message: 'Current acquisition data could not be verified. Try Refresh again.' })
     } finally { if (isCurrent()) setBusy(false) }
   }
-  const submitRequest = async (operation) => {
-    if (!isCurrent() || !operation || inFlight.current) return
+  const performAcquisition = async (operation, lookup = false) => {
+    if (!isCurrent() || !operation || inFlight.current || !currentActive.current) return
     const operationGeneration = generation.current
+    const controller = new AbortController()
+    uploadController.current = controller
+    const owns = () => isCurrent() && generation.current === operationGeneration && currentActive.current && !controller.signal.aborted
     inFlight.current = true; setBusy(true); setBlocked(true)
-    setFeedback({ message: 'Acquiring evidence through the existing governed service…' })
+    setFeedback({ message: lookup ? 'Checking the original acquisition request…' : 'Acquiring evidence through the existing governed service…' })
     status.current?.focus()
+    let commandSent = lookup
+    let references = []
     try {
-      const response = operation.actionKey
-        ? await execute({ ...scope, actionKey: operation.actionKey, body: operation.body }).unwrap()
-        : await updateInputs({ runtimeInstanceId, ...(operation.body.customerSuppliedResearch ? { customerId, tenantId, sessionRevision } : {}), body: operation.body }).unwrap()
-      const receipt = acquisitionRunFromResponse(response, scope, operation.body.requestKey)
+      let receipt
+      if (lookup) {
+        receipt = await readOriginalAcquisitionRun({ scope, sessionRevision, requestKey: operation.requestKey, findRuns, getRun, owns })
+      } else {
+        const body = { ...operation.body }
+        if (operation.files?.length) {
+          const batch = await uploadDocuments(operation.files, scope, 'context', null, owns, controller.signal, policyRead.refetch)
+          references = batch.references
+          body.documentSources = references
+          if (!owns()) throw new Error('The selected revision or upload authority changed.')
+        }
+        request.current = { requestKey: operation.requestKey }; setPendingRequest(true)
+        commandSent = true
+        const args = { ...scope, sessionRevision, disableAuthReplay: true, body }
+        const response = operation.actionKey ? await execute({ ...args, actionKey: operation.actionKey }).unwrap() : await updateInputs(args).unwrap()
+        receipt = acquisitionRunFromResponse(response, scope, operation.requestKey)
+      }
       if (!receipt || !['SUCCEEDED', 'PARTIALLY_SUCCEEDED', 'FAILED'].includes(receipt.status)) {
         if (isCurrent()) setFeedback({ error: true, message: 'Acquisition response has no verified scoped terminal receipt. Check the original request or inspect Run history before continuing.' })
         return
@@ -258,25 +285,39 @@ function ScopedContextAcquisitionView({ sessionRevision, discovery, renderer, au
         setFeedback({ error: !refreshed || receipt.status === 'FAILED', message: `${acquisitionRunLabel(receipt)}. ${receipt.canonicalSaved ? refreshed ? 'Acquisition recorded. Inspect Sources and review the resulting evidence. No evidence was accepted by this action.' : 'Acquisition recorded, but current reads could not be verified. Refresh before continuing.' : 'This operation did not save the revision. Inspect its Run before preparing an explicit retry.'}` })
       }
     } catch (error) {
-      const receipt = acquisitionRunFromError(error, scope, operation.body.requestKey)
+      const refused = commandSent && references.length > 0 && documentCommandRefused(error)
+      if (!lookup && (!commandSent || refused)) {
+        await releaseDocumentUploads(references, scope, 'context', null, sessionRevision)
+      }
+      if (refused) {
+        if (isCurrent()) {
+          request.current = null; setPendingRequest(false); setBlocked(false)
+          setFeedback({ error: true, message: formatIntelligenceHubEvidenceError(error) })
+        }
+        return
+      }
+      if (!commandSent) {
+        if (isCurrent()) { setBlocked(false); setFeedback({ error: true, message: `Document transfer stopped. ${error.message} The acquisition was not submitted.` }) }
+        return
+      }
+      const receipt = !lookup && acquisitionRunFromError(error, scope, operation.requestKey)
       if (receipt && ['SUCCEEDED', 'PARTIALLY_SUCCEEDED', 'FAILED'].includes(receipt.status)) {
         request.current = null
         if (isCurrent()) { setPendingRequest(false); setRetryFrom(['FAILED', 'PARTIALLY_SUCCEEDED'].includes(receipt.status) ? receipt.runId : null) }
       }
       if (isCurrent()) setFeedback({ error: true, message: `${formatIntelligenceHubEvidenceError(error)} ${receipt ? `${acquisitionRunLabel(receipt)}.` : 'Execution outcome is unconfirmed. Check the original request before starting another operation.'} Refresh and inspect Sources before retrying; selected documents remain staged locally.` })
-    } finally { inFlight.current = false; if (isCurrent()) setBusy(false) }
+    } finally { uploadController.current = null; inFlight.current = false; if (isCurrent()) setBusy(false) }
   }
   const acquire = async event => {
     event.preventDefault()
     if (!ownsResearchCommand() || reason || inFlight.current || request.current || !['STANDARD', 'ENHANCED'].includes(profile)) return
-    const operation = { actionKey: !reportMode && action ? String(action.governedAction || action.actionKey).trim().toUpperCase() : null,
+    const requestKey = crypto.randomUUID()
+    const operation = { requestKey, files: documents, actionKey: !reportMode && action ? String(action.governedAction || action.actionKey).trim().toUpperCase() : null,
       body: { inputs: buildDiscoveryInputsPayload(reportMode ? savedDraft : draft), acquisitionProfile: profile, expectedUpdatedAt: authority.runtimeUpdatedAt,
-        requestKey: crypto.randomUUID(), ...(retryFrom ? { predecessorRunId: retryFrom } : {}),
+        requestKey, ...(retryFrom ? { predecessorRunId: retryFrom } : {}),
         ...(reportMode ? { customerSuppliedResearch: reportDeclaration.declaration } : {}),
-        ...(urlReport ? { customerReportUrl: reportUrlRead.url } : {}),
-        ...(documents.length ? { documentSources: documents } : {}) } }
-    request.current = operation; setPendingRequest(true)
-    await submitRequest(operation)
+        ...(urlReport ? { customerReportUrl: reportUrlRead.url } : {}) } }
+    await performAcquisition(operation)
   }
   const startEditing = () => { restoreEditorFocus.current = true; setEditor({ companyName: draft.companyName, marketRegion: draft.marketRegion, targetOffer: draft.targetOffer, notes: draft.notes, profile, dirty, websiteSources: [...draft.websiteSources] }) }
   const cancelEditing = () => {
@@ -355,9 +396,10 @@ function ScopedContextAcquisitionView({ sessionRevision, discovery, renderer, au
             onChange={event => { if (!ownsResearchCommand() || controlsDisabled) return; preparation.current++; setReportUrl(event.target.value); setReportFields(previous => ({ ...previous, rightsConfirmed: false })); setDirty(true) }} />
           <p>One direct public HTTPS TXT, DOCX, PDF or PPTX report. Retrieval requires a recorded Product/Governance source-access basis. Login, redirects, query parameters and HTML share pages are unavailable; export and upload the file instead.</p>
         </> : <>
-        <p>{documents.length} of {reportMode ? 1 : DISCOVERY_DOCUMENT_MAX_COUNT} files staged</p>
-        <input ref={fileInput} id="context-documents" className="sr-only" type="file" aria-label={reportMode ? 'Select one research report (TXT, DOCX, PDF or PPTX)' : 'Select documents (up to 5; 2.5 MB each, PPTX up to 40 MB)'} multiple={!reportMode} accept={reportMode ? CUSTOMER_RESEARCH_ACCEPT : DISCOVERY_DOCUMENT_ACCEPT} disabled={controlsDisabled} onChange={chooseFiles} />
-        <Button size="sm" variant="outline" className="intelligence-hub__select-files" aria-label={reportMode ? 'Select research report' : 'Select evidence files'} disabled={controlsDisabled || reportMode && documents.length > 0} onClick={()=>fileInput.current?.click()}><FiPlus size={14} aria-hidden="true" />{reportMode ? 'Select report' : 'Select files'}</Button>
+        <p>{uploadPolicy ? `${documents.length} of ${reportMode ? 1 : uploadPolicy.maxFiles} files staged` : unavailableUploadPolicy}</p>
+        {editable && !uploadPolicy ? <DocumentUploadPolicyRetry read={policyRead} /> : null}
+        <input ref={fileInput} id="context-documents" className="sr-only" type="file" aria-label={reportMode ? 'Select one research report (TXT, DOCX, PDF or PPTX)' : `Select documents (${uploadLimitsLabel(uploadPolicy)})`} multiple={!reportMode} accept={reportMode ? CUSTOMER_RESEARCH_ACCEPT : documentAccept(uploadPolicy)} disabled={controlsDisabled || !uploadPolicy} onChange={chooseFiles} />
+        <Button size="sm" variant="outline" className="intelligence-hub__select-files" aria-label={reportMode ? 'Select research report' : 'Select evidence files'} disabled={controlsDisabled || !uploadPolicy || reportMode && documents.length > 0} onClick={()=>fileInput.current?.click()}><FiPlus size={14} aria-hidden="true" />{reportMode ? 'Select report' : 'Select files'}</Button>
         {documents.length ? <ul className="intelligence-hub__staged-documents" aria-label="Selected acquisition documents">{documents.map((document,index)=><li key={index}><span>{document.fileName} · {formatDocumentSize(document.sizeBytes)} · Staged locally</span><Button size="sm" variant="outline" disabled={controlsDisabled} aria-label={`Remove staged document ${index+1}: ${document.fileName}`} onClick={()=>removeDocument(index)}>Remove</Button></li>)}</ul>:null}
         {fileError ? <p role="alert">{fileError}</p>:null}
         {documents.length || fileError ? <Button size="sm" variant="outline" disabled={busy || preparing} onClick={clearFiles}>Clear selected files</Button>:null}
@@ -373,7 +415,7 @@ function ScopedContextAcquisitionView({ sessionRevision, discovery, renderer, au
           <Textarea label="Declared citation URLs (optional, one per line)" size="sm" fullWidth rows={3} maxLength={10020} value={reportFields.citationUrls} disabled={controlsDisabled} onChange={event => changeReport('citationUrls', event.target.value)} />
           <p>Blank tool/model/method details remain unknown. Declared links are not fetched or claimed to be a complete citation list; the original report retains its content.</p>
         </div> : null}
-        <details className="intelligence-hub__context-disclosure"><summary>File limits</summary><p>{reportMode ? 'One TXT, DOCX, PDF or PPTX report. 2.5 MB, or up to 40 MB for PPTX. Clear the selection before choosing another report; permission confirmation resets for a new file.' : DOCUMENT_EXTRACTION_HELPER_TEXT}</p>{!reportMode ? <><p>Up to 5 files; 2.5 MB each, PPTX up to 40 MB. Further selections add to this batch; identical files are included once.</p><p>{DOCUMENT_EXTRACTION_STORAGE_NOTE}</p></> : null}
+        <details className="intelligence-hub__context-disclosure"><summary>File limits</summary><p>{reportMode ? `One TXT, DOCX, PDF or PPTX report${uploadPolicy ? `, up to ${uploadPolicy.maxFileBytes / 1000000} MB or ${uploadPolicy.maxPptxBytes / 1000000} MB for PPTX` : ''}. Clear the selection before choosing another report. Permission confirmation resets for a new file.` : uploadLimitsLabel(uploadPolicy)}</p>{!reportMode ? <><p>Further selections add to this batch. Identical files are included once.</p><p>{DOCUMENT_EXTRACTION_STORAGE_NOTE}</p></> : null}
         {documentOutcomes?<section aria-label="Latest document extraction outcomes"><h3>Latest document extraction</h3><p>Each result refers to an input in the latest attempt. Successful extraction does not establish evidence sufficiency.</p><ul>{documentOutcomes.map(item=><li key={item.inputIndex}>Input {item.inputIndex+1}: {item.status==='SUCCEEDED'?`Succeeded · ${item.evidenceObjectCount} eligible evidence objects`:'Failed · Choose a supported readable file and retry.'}</li>)}</ul></section>:documentAttempt?<p>Latest document extraction outcomes unavailable.</p>:null}</details>
       </section>
       <section><h2>Evidence continuity</h2><strong className="intelligence-hub__continuity-number">{countsLoading?'Loading…':evidenceStatusCounts?.accepted??'Unavailable'}</strong><p>Accepted evidence retained in the selected revision.</p><p>New evidence and interpretation stay separate from published understanding.</p>
@@ -384,7 +426,7 @@ function ScopedContextAcquisitionView({ sessionRevision, discovery, renderer, au
     {feedback?.error && reason ? <p>{reason}</p>:null}
     {(pendingRequest||blocked||stale||retryFrom||dirty||documents.length>0) ? <div className="intelligence-hub__context-controls">
       <Button size="sm" variant="outline" disabled={busy||preparing} onClick={refreshCurrent}>Refresh acquisition data</Button>
-      {pendingRequest?<Button size="sm" variant="outline" disabled={busy||preparing||!active} onClick={()=>submitRequest(request.current)}>Check original acquisition request</Button>:null}
+      {pendingRequest?<Button size="sm" variant="outline" disabled={busy||preparing||!active} onClick={()=>performAcquisition(request.current, true)}>Check original acquisition request</Button>:null}
       {retryFrom?<p>Next acquisition explicitly retries Run {retryFrom} with a new request identity.</p>:null}
       <Button size="sm" variant="outline" disabled={busy||preparing||!dirty&&!documents.length} onClick={()=>{setDraft(draftFrom(discovery));setProfile(discovery?.acquisitionProfile||'STANDARD');setBasis(stamp);setDirty(false);clearFiles();setReportMode(false)}}>Discard local changes</Button>
     </div>:null}

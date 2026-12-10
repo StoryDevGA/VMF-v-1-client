@@ -43,23 +43,18 @@ const MAX_RETRY_DELAY_MS = 30_000
 /*  Base query with JWT + request-id headers                          */
 /* ------------------------------------------------------------------ */
 
+export const apiBaseUrl = import.meta.env.VITE_API_URL ?? '/api/v1'
+export const prepareApiHeaders = (headers) => {
+  const token = getAccessToken()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  headers.set('X-Request-ID', generateRequestId())
+  headers.set('API-Version', '1')
+  return headers
+}
+
 const rawBaseQuery = fetchBaseQuery({
-  baseUrl: import.meta.env.VITE_API_URL ?? '/api/v1',
-  prepareHeaders: (headers) => {
-    // Attach JWT access token if available
-    const token = getAccessToken()
-    if (token) {
-      headers.set('Authorization', `Bearer ${token}`)
-    }
-
-    // Attach a correlation ID for every request
-    headers.set('X-Request-ID', generateRequestId())
-
-    // Request versioned responses
-    headers.set('API-Version', '1')
-
-    return headers
-  },
+  baseUrl: apiBaseUrl,
+  prepareHeaders: prepareApiHeaders,
 })
 
 const abortedResult = () => ({ error: { status: 'FETCH_ERROR', error: 'AbortError' } })
@@ -214,7 +209,7 @@ export const baseQueryWithReauth = async (args, api, extraOptions) => {
     maxRetries: getConfiguredMaxRetries(extraOptions),
   })
 
-  if (result.error && result.error.status === 401) {
+  if (result.error && result.error.status === 401 && !args?.disableAuthReplay) {
     if (api.signal?.aborted) return abortedResult()
     if (session !== getSessionRevision()) return sessionChangedResult()
     // A delayed 401 may belong to the token another request already rotated.

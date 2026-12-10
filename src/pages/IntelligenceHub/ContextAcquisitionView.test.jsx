@@ -1,3 +1,4 @@
+import { uploadPolicyRead, stagedDocumentReferences } from '../../test/documentUploadFixtures.js'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
@@ -5,8 +6,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearTokens, setTokens, getSessionRevision } from '../../utils/tokenStorage.js'
 import ContextAcquisitionView from './ContextAcquisitionView.jsx'
 import { emptyCustomerResearchFields, readCustomerResearchDeclaration } from '../../utils/customerSuppliedResearch.js'
-const calls = vi.hoisted(() => ({ execute: vi.fn(), update: vi.fn(), availability: vi.fn(), history: vi.fn(), direct: vi.fn(), configRead: {}, configRefetch: vi.fn(), lookupRead: {}, lookupRefetch: vi.fn(), lookupArgs: vi.fn() }))
-vi.mock('../../store/api/runtimeInstanceApi.js', () => ({ useGetAcquisitionRunsQuery: (...args) => { calls.lookupArgs(...args); return calls.lookupRead }, useGetRuntimeStateSourcesQuery: () => ({ error: { status: 503 } }), useGetAcquisitionRunQuery: () => ({}), useGetResearchConfigurationQuery: () => calls.configRead, useExecuteRuntimeActionMutation: () => [calls.execute], useUpdateRuntimeDiscoveryInputsMutation: () => [calls.update] }))
+const calls = vi.hoisted(() => ({ release: vi.fn(), transfer: vi.fn(), policy: vi.fn(), find: vi.fn(), getRun: vi.fn(), execute: vi.fn(), update: vi.fn(), availability: vi.fn(), history: vi.fn(), direct: vi.fn(), configRead: {}, configRefetch: vi.fn(), lookupRead: {}, lookupRefetch: vi.fn(), lookupArgs: vi.fn() }))
+vi.mock('../../utils/documentUploads.js', async importOriginal => ({ ...await importOriginal(), releaseDocumentUploads: (...args) => calls.release(...args), uploadDocuments: (...args) => calls.transfer(...args) }))
+vi.mock('../../store/api/runtimeInstanceApi.js', () => ({
+  useGetDocumentUploadPolicyQuery: (...args) => calls.policy(...args),
+  useLazyGetAcquisitionRunsQuery: () => [calls.find], useLazyGetAcquisitionRunQuery: () => [calls.getRun], useGetAcquisitionRunsQuery: (...args) => { calls.lookupArgs(...args); return calls.lookupRead }, useGetRuntimeStateSourcesQuery: () => ({ error: { status: 503 } }), useGetAcquisitionRunQuery: () => ({}), useGetResearchConfigurationQuery: () => calls.configRead, useExecuteRuntimeActionMutation: () => [calls.execute], useUpdateRuntimeDiscoveryInputsMutation: () => [calls.update] }))
 vi.mock('./DirectWebResearchPanel.jsx', () => ({ default: props => { calls.direct(props); return <section data-testid="direct-research">Direct web research test boundary</section> } }))
 vi.mock('./PostLockSubmissionPanel.jsx', () => ({ default: props => {
   calls.availability(props)
@@ -33,6 +37,66 @@ const receiptFor = (requestKey, overrides = {}) => ({ contractVersion: 'acquisit
     ...(overrides.canonicalSaved !== false ? { saveId: 'audit-save' } : {}) }, ...overrides })
 
 describe('document-only Context acquisition', () => {
+  it('disables file selection when scoped policy is unavailable while allowing a valid saved brief', async () => {
+    const refetch = vi.fn()
+    calls.policy.mockReturnValue({ error: { status: 503 }, data: uploadPolicyRead.currentData, refetch })
+    mount(base())
+    expect(screen.getByLabelText(/Select documents/)).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Acquire new evidence' })).toBeEnabled()
+    await userEvent.click(screen.getByRole('button', { name: 'Retry file limits' }))
+    expect(refetch).toHaveBeenCalledOnce()
+    expect(calls.transfer).not.toHaveBeenCalled()
+  })
+  it('keeps an uncertain command blocked when the original request has no recorded Run', async () => {
+    calls.update.mockReturnValueOnce({ unwrap: () => Promise.reject({ status: 502 }) })
+    calls.find.mockImplementationOnce(({requestKey}) => ({ unwrap: async () => ({ data: { contractVersion: 'acquisition-run.v1',
+      requestedRequestKey: requestKey, scope: receiptFor(requestKey).scope, items: [], hasMore: false } }) }))
+    mount(base())
+    await userEvent.click(screen.getByRole('button', { name: 'Acquire new evidence' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Check original acquisition request' }))
+    expect(calls.getRun).not.toHaveBeenCalled()
+    expect(calls.update).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: 'Acquire new evidence' })).toBeDisabled()
+  })
+  it('keeps an uncertain command blocked when the exact detail belongs to a different request', async () => {
+    calls.update.mockReturnValueOnce({ unwrap: () => Promise.reject({ status: 502 }) })
+    calls.getRun.mockImplementationOnce(() => ({ unwrap: async () => ({ data: receiptFor(crypto.randomUUID()) }) }))
+    mount(base())
+    await userEvent.click(screen.getByRole('button', { name: 'Acquire new evidence' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Check original acquisition request' }))
+    expect(calls.find).toHaveBeenCalledOnce(); expect(calls.getRun).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: 'Acquire new evidence' })).toBeDisabled()
+    expect(calls.update).toHaveBeenCalledOnce()
+  })
+  it('stops before the final command when upload authority is withdrawn during transfer', async () => {
+    let finish
+    calls.transfer.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const props = base(), view = mount(props)
+    await userEvent.upload(screen.getByLabelText(/Select documents/), new File(['abc'], 'sample.txt'))
+    await screen.findByText(/sample.txt.*Staged locally/)
+    expect(calls.transfer).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Acquire new evidence' }))
+    expect(calls.transfer).toHaveBeenCalledOnce()
+    view.rerender(<MemoryRouter><ContextAcquisitionView {...props} authority={{ ...props.authority, canAcquire: false }} /></MemoryRouter>)
+    await act(async () => finish([]))
+    expect(calls.update).not.toHaveBeenCalled()
+    expect(calls.execute).not.toHaveBeenCalled()
+  })
+  it.each([413, 502])('releases staged files only for a verified pre-admission refusal (%s)', async status => {
+    calls.update.mockReturnValueOnce({ unwrap: () => Promise.reject({ status, data: { error: { code: status === 413 ? 'PAYLOAD_TOO_LARGE' : 'SERVER_ERROR' } } }) })
+    mount(base())
+    await userEvent.upload(screen.getByLabelText(/Select documents/), new File(['sample'], 'sample.txt'))
+    await screen.findByText(/sample.txt.*Staged locally/)
+    await userEvent.click(screen.getByRole('button', { name: 'Acquire new evidence' }))
+    expect(calls.update).toHaveBeenCalledOnce()
+    if (status === 413) {
+      expect(calls.release).toHaveBeenCalledOnce()
+      expect(screen.queryByRole('button', { name: 'Check original acquisition request' })).toBeNull()
+    } else {
+      expect(calls.release).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: 'Check original acquisition request' })).toBeEnabled()
+    }
+  })
   it('submits a prepared DOCX without a website fetch and clears staged files after saving', async () => {
     const user = userEvent.setup(), props = base()
     render(<MemoryRouter><ContextAcquisitionView {...props} /></MemoryRouter>)
@@ -83,8 +147,16 @@ describe('document-only Context acquisition', () => {
     expect(calls.execute).not.toHaveBeenCalled()
   })
 })
-beforeEach(() => { calls.lookupRead = { refetch: calls.lookupRefetch }; calls.direct.mockReset(); calls.lookupRefetch.mockReset(); calls.lookupArgs.mockReset(); calls.configRead = { currentData: configurationFixture(), refetch: calls.configRefetch }; calls.configRefetch.mockReset(); vi.restoreAllMocks(); calls.execute.mockReset(); calls.update.mockReset(); calls.availability.mockReset();
+beforeEach(() => {
+  vi.restoreAllMocks()
+  calls.release.mockReset()
+  calls.policy.mockReset().mockReturnValue(uploadPolicyRead)
+  calls.transfer.mockReset().mockImplementation(stagedDocumentReferences)
+  calls.lookupRead = { refetch: calls.lookupRefetch }; calls.direct.mockReset(); calls.lookupRefetch.mockReset(); calls.lookupArgs.mockReset(); calls.configRead = { currentData: configurationFixture(), refetch: calls.configRefetch }; calls.configRefetch.mockReset(); calls.execute.mockReset(); calls.update.mockReset(); calls.availability.mockReset();
   const respond = args => ({ unwrap: () => Promise.resolve({ acquisitionRun: receiptFor(args.body.requestKey) }) })
+  calls.find.mockReset().mockImplementation(({ requestKey }) => ({ unwrap: async () => ({ data: { contractVersion: 'acquisition-run.v1',
+    requestedRequestKey: requestKey, scope: receiptFor(requestKey).scope, items: [receiptFor(requestKey)], hasMore: false } }) }))
+  calls.getRun.mockReset().mockImplementation(({ requestKey }) => ({ unwrap: async () => ({ data: receiptFor(requestKey) }) }))
   calls.execute.mockImplementation(respond); calls.update.mockImplementation(respond)
 })
 describe('Context governed acquisition', () => {
@@ -297,7 +369,8 @@ describe('Context governed acquisition', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Acquire new evidence' }))
     const prepared = calls.update.mock.calls[0][0].body.documentSources
     expect(prepared).toHaveLength(2)
-    expect(prepared[0].contentBase64).not.toBe(prepared[1].contentBase64)
+    expect(prepared[0].uploadId).not.toBe(prepared[1].uploadId)
+    for (const ref of prepared) expect(Object.keys(ref).sort()).toEqual(['assetType', 'fileName', 'mimeType', 'sizeBytes', 'uploadId'])
   })
   it.each(['too many', 'unsupported', 'oversized', 'unreadable'])('keeps the prior valid batch after a %s addition', async kind => {
     mount(base())
@@ -308,7 +381,7 @@ describe('Context governed acquisition', () => {
     if (kind === 'too many') files = Array.from({ length: 5 }, (_, index) => new File([`new ${index}`], `${index}.txt`, { type: 'text/plain' }))
     if (kind === 'unsupported') files.push(new File(['bad'], 'bad.exe', { type: 'application/octet-stream' }))
     if (kind === 'oversized') Object.defineProperty(files[0], 'size', { value: 2500001 })
-    if (kind === 'unreadable') vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function () { this.onerror() })
+    if (kind === 'unreadable') vi.spyOn(FileReader.prototype, 'readAsArrayBuffer').mockImplementation(function () { this.onerror() })
     fireEvent.change(picker, { target: { files } })
     await screen.findByRole('alert')
     expect(within(screen.getByRole('list', { name: 'Selected acquisition documents' })).getAllByRole('listitem')).toHaveLength(1)
@@ -350,8 +423,8 @@ describe('Context governed acquisition', () => {
   })
   it('ignores overlapping file selections while the first preparation is in flight', async () => {
     let finish
-    const read = vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function () {
-      finish = () => { Object.defineProperty(this, 'result', { value: 'data:text/plain;base64,Zmlyc3Q=' }); this.onload() }
+    const read = vi.spyOn(FileReader.prototype, 'readAsArrayBuffer').mockImplementation(function () {
+      finish = () => { Object.defineProperty(this, 'result', { value: new Uint8Array([1]).buffer }); this.onload() }
     })
     mount(base())
     const picker = screen.getByLabelText(/Select documents/)
@@ -409,13 +482,14 @@ describe('Context governed acquisition', () => {
     view.rerender(<MemoryRouter><ContextAcquisitionView {...props} locked authority={{ canAcquire: false }} /></MemoryRouter>)
     expect(screen.getByRole('button', { name: 'Acquire new evidence' })).toBeDisabled()
     await userEvent.click(screen.getByRole('button', { name: 'Check original acquisition request' }))
-    expect(calls.update.mock.calls[1][0]).toEqual(original)
+    expect(calls.update).toHaveBeenCalledTimes(1)
+    expect(calls.find).toHaveBeenCalledWith(expect.objectContaining({ requestKey: original.body.requestKey }))
     expect(props.refresh).toHaveBeenCalledOnce()
   })
   it('ignores late document preparation from the replaced login session', async () => {
     let finish
-    const read = vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function () {
-      finish = () => { Object.defineProperty(this, 'result', { value: 'data:text/plain;base64,b2xk' }); this.onload() }
+    const read = vi.spyOn(FileReader.prototype, 'readAsArrayBuffer').mockImplementation(function () {
+      finish = () => { Object.defineProperty(this, 'result', { value: new Uint8Array([1]).buffer }); this.onload() }
     })
     mount(base())
     await userEvent.upload(screen.getByLabelText(/Select documents/), new File(['old'], 'old-preparation.txt', { type: 'text/plain' }))
@@ -563,7 +637,9 @@ describe('Context governed acquisition', () => {
     const props = base(); props.authority.canReview = false
     mount(props)
     await userEvent.click(screen.getByRole('button', { name: 'Acquire new evidence' }))
-    expect(calls.update).toHaveBeenCalledWith({ runtimeInstanceId: 'revision-1', body: { inputs: inputValues, acquisitionProfile: 'STANDARD', expectedUpdatedAt: stamp, requestKey: expect.stringMatching(/^[a-f0-9-]{36}$/) } })
+    expect(calls.update).toHaveBeenCalledWith({ runtimeInstanceId: 'revision-1', customerId: props.customerId, tenantId: props.tenantId,
+      sessionRevision: getSessionRevision(), disableAuthReplay: true,
+      body: { inputs: inputValues, acquisitionProfile: 'STANDARD', expectedUpdatedAt: stamp, requestKey: expect.stringMatching(/^[a-f0-9-]{36}$/) } })
     expect(calls.execute).not.toHaveBeenCalled()
     expect(await screen.findByText(/Acquisition recorded.*No evidence was accepted/)).toBeVisible()
     expect(props.refresh).toHaveBeenCalledOnce()
@@ -576,7 +652,7 @@ describe('Context governed acquisition', () => {
     await userEvent.upload(screen.getByLabelText(/Select documents/), new File(['Synthetic evidence only.'], 'controlled.txt', { type: 'text/plain' }))
     await screen.findByText(/controlled.txt.*Staged locally/)
     await userEvent.click(screen.getByRole('button', { name: 'Acquire new evidence' }))
-    expect(calls.execute).toHaveBeenCalledWith(expect.objectContaining({ runtimeInstanceId: 'revision-1', customerId: 'customer-1', tenantId: 'tenant-1', actionKey: 'BUILD_EVIDENCE_PACK', body: expect.objectContaining({ expectedUpdatedAt: stamp, inputs: expect.objectContaining({ companyName: 'Changed company', websiteSources: ['https://example.org', 'https://example.com'] }), documentSources: [expect.objectContaining({ fileName: 'controlled.txt', assetType: 'CUSTOMER_DOCUMENT', contentBase64: expect.stringContaining('data:text/plain;base64,') })] }) }))
+    expect(calls.execute).toHaveBeenCalledWith(expect.objectContaining({ runtimeInstanceId: 'revision-1', customerId: 'customer-1', tenantId: 'tenant-1', actionKey: 'BUILD_EVIDENCE_PACK', body: expect.objectContaining({ expectedUpdatedAt: stamp, inputs: expect.objectContaining({ companyName: 'Changed company', websiteSources: ['https://example.org', 'https://example.com'] }), documentSources: [expect.objectContaining({ fileName: 'controlled.txt', assetType: 'CUSTOMER_DOCUMENT', uploadId: expect.any(String) })] }) }))
     expect(calls.update).not.toHaveBeenCalled()
   })
   it.each([{ locked: true }, { authority: null }, { loading: true }, { discovery: { evidenceReady: false } }])('fails closed for unavailable or locked input/authority %j', async overrides => {
@@ -607,7 +683,7 @@ describe('Context governed acquisition', () => {
     expect(calls.update).not.toHaveBeenCalled()
   })
   it('prevents overlap and late preparation from submitting after unmount', async () => {
-    let finish; const read=vi.spyOn(FileReader.prototype,'readAsDataURL').mockImplementation(function(){ finish=()=>{Object.defineProperty(this,'result',{value:'data:text/plain;base64,dGVzdA=='});this.onload()} })
+    let finish; const read=vi.spyOn(FileReader.prototype,'readAsArrayBuffer').mockImplementation(function(){ finish=()=>{Object.defineProperty(this,'result',{value:new Uint8Array([1]).buffer});this.onload()} })
     const view=mount(base());await userEvent.upload(screen.getByLabelText(/Select documents/),new File(['test'],'slow.txt',{type:'text/plain'}))
     expect(screen.getByRole('button',{name:'Acquire new evidence'})).toBeDisabled()
     view.unmount(); await act(async()=>finish()); expect(calls.update).not.toHaveBeenCalled();read.mockRestore()
@@ -625,7 +701,8 @@ describe('Context governed acquisition', () => {
     const original = calls.update.mock.calls[0][0]
     await userEvent.click(screen.getByRole('button',{name:'Check original acquisition request'}))
     await waitFor(()=>expect(screen.getByRole('button',{name:'Acquire new evidence'})).toBeEnabled())
-    expect(calls.update).toHaveBeenCalledTimes(2); expect(calls.update.mock.calls[1][0]).toEqual(original)
+    expect(calls.update).toHaveBeenCalledTimes(1)
+    expect(calls.find).toHaveBeenCalledWith(expect.objectContaining({ requestKey: original.body.requestKey }))
   })
   it('blocks stale local changes until explicit discard loads the new basis', async () => {
     const props=base();const view=mount(props);await userEvent.type(screen.getByLabelText('Company name'),' change')
@@ -654,7 +731,7 @@ describe('Context governed acquisition', () => {
     expect(screen.getByText('Controlled fixture local',{exact:true})).toBeVisible();expect(screen.getByText(/kept.txt.*Staged locally/)).toBeVisible();expect(screen.getByRole('button',{name:'Acquire new evidence'})).toBeDisabled()
   })
   it('invalidates pending preparation when a tab leaves and returns before FileReader completes', async () => {
-    let finish;vi.spyOn(FileReader.prototype,'readAsDataURL').mockImplementation(function(){finish=()=>{Object.defineProperty(this,'result',{value:'data:text/plain;base64,dGVzdA=='});this.onload()}})
+    let finish;vi.spyOn(FileReader.prototype,'readAsArrayBuffer').mockImplementation(function(){finish=()=>{Object.defineProperty(this,'result',{value:new Uint8Array([1]).buffer});this.onload()}})
     const props=base();const view=mount(props);await userEvent.upload(screen.getByLabelText(/Select documents/),new File(['test'],'late.txt',{type:'text/plain'}))
     view.rerender(<MemoryRouter><ContextAcquisitionView {...props} active={false} /></MemoryRouter>);view.rerender(<MemoryRouter><ContextAcquisitionView {...props} active /></MemoryRouter>)
     await act(async()=>finish());expect(screen.queryByText(/late.txt.*Staged locally/)).not.toBeInTheDocument();expect(screen.getByRole('alert')).toHaveTextContent('cancelled');expect(screen.getByRole('button',{name:'Acquire new evidence'})).toBeDisabled()
@@ -669,7 +746,8 @@ describe('Context governed acquisition', () => {
     await userEvent.click(screen.getByRole('button',{name:'Refresh acquisition data'}));expect(screen.getByRole('button',{name:'Acquire new evidence'})).toBeDisabled()
     const original = calls.update.mock.calls[0][0]
     await userEvent.click(screen.getByRole('button',{name:'Check original acquisition request'}));await waitFor(()=>expect(screen.getByRole('button',{name:'Acquire new evidence'})).toBeEnabled())
-    expect(calls.update.mock.calls[1][0]).toEqual(original)
+    expect(calls.update).toHaveBeenCalledTimes(1)
+    expect(calls.find).toHaveBeenCalledWith(expect.objectContaining({ requestKey: original.body.requestKey }))
   })
   it('does not unlock from a recovery refresh that left and returned before completion', async () => {
     calls.update.mockReturnValueOnce({unwrap:()=>Promise.reject({data:{message:'Controlled failure'}})})
@@ -935,8 +1013,9 @@ describe('AM02 copy-only prompt and customer report controls', () => {
     expect(screen.getByRole('button', { name: 'Upload research report' })).toBeDisabled()
     const original = calls.update.mock.calls[0][0]
     await user.click(screen.getByRole('button', { name: 'Check original acquisition request' }))
-    await waitFor(() => expect(calls.update).toHaveBeenCalledTimes(2))
-    expect(calls.update.mock.calls[1][0]).toEqual(original)
+    await waitFor(() => expect(calls.getRun).toHaveBeenCalledOnce())
+    expect(calls.update).toHaveBeenCalledTimes(1)
+    expect(calls.find).toHaveBeenCalledWith(expect.objectContaining({ requestKey: original.body.requestKey }))
   })
   it.each(['authority', 'loading', 'brief'])('rejects a retained Copy handler after current %s changes', async kind => {
     const user = userEvent.setup(), props = base()

@@ -589,7 +589,8 @@ export const buildMutateRuntimeStateQuery = ({ runtimeInstanceId, body }) => ({
   body,
 })
 
-export const buildUpdateRuntimeDiscoveryInputsQuery = ({ runtimeInstanceId, customerId, tenantId, body }) => ({
+export const buildUpdateRuntimeDiscoveryInputsQuery = ({ runtimeInstanceId, customerId, tenantId, body, disableAuthReplay }) => ({
+  ...(disableAuthReplay ? { disableAuthReplay: true } : {}),
   url: appendRuntimeStateScope(`/runtime-instances/${encodeURIComponent(String(runtimeInstanceId ?? '').trim())}/discovery-inputs`, { customerId, tenantId }),
   method: 'PATCH',
   body,
@@ -656,8 +657,9 @@ export const buildReviewRuntimeDiscoveryContradictionQuery = ({ runtimeInstanceI
   body,
 })
 
-export const buildUpdateRuntimeSectionEvidenceQuery = ({ runtimeInstanceId, body }) => ({
-  url: `/runtime-instances/${encodeURIComponent(String(runtimeInstanceId ?? '').trim())}/section-evidence`,
+export const buildUpdateRuntimeSectionEvidenceQuery = ({ runtimeInstanceId, customerId, tenantId, body, disableAuthReplay }) => ({
+  ...(disableAuthReplay ? { disableAuthReplay: true } : {}),
+  url: appendRuntimeStateScope(`/runtime-instances/${encodeURIComponent(String(runtimeInstanceId ?? '').trim())}/section-evidence`, { customerId, tenantId }),
   method: 'PATCH',
   body,
 })
@@ -688,7 +690,8 @@ export const buildAcceptRuntimeSectionQuery = ({ runtimeInstanceId, body }) => (
   body,
 })
 
-export const buildExecuteRuntimeActionQuery = ({ runtimeInstanceId, actionKey, customerId, tenantId, body }) => ({
+export const buildExecuteRuntimeActionQuery = ({ runtimeInstanceId, actionKey, customerId, tenantId, body, disableAuthReplay }) => ({
+  ...(disableAuthReplay ? { disableAuthReplay: true } : {}),
   url: appendRuntimeStateScope(
     `/runtime-instances/${encodeURIComponent(String(runtimeInstanceId ?? '').trim())}/actions/${
       encodeURIComponent(String(actionKey ?? '').trim())
@@ -1197,6 +1200,10 @@ export const runtimeInstanceApi = baseApi.injectEndpoints({
       providesTags: getRuntimeRendererTags,
       extraOptions: RUNTIME_HEAVY_READ_OPTIONS,
     }),
+    getDocumentUploadPolicy: build.query({
+      query: scope => appendRuntimeStateScope(`/runtime-instances/${encodeURIComponent(scope.runtimeInstanceId)}/document-upload-policy`, scope),
+      extraOptions: RUNTIME_HEAVY_READ_OPTIONS,
+    }),
     getAcquisitionRuns: build.query({
       query: buildAcquisitionRunsQuery,
       providesTags: getRuntimeRendererTags,
@@ -1222,9 +1229,10 @@ export const runtimeInstanceApi = baseApi.injectEndpoints({
       extraOptions: RUNTIME_HEAVY_READ_OPTIONS,
     }),
     getAcquisitionRun: build.query({
-      query: ({ runtimeInstanceId, customerId, tenantId, runId }) => {
+      query: ({ runtimeInstanceId, customerId, tenantId, runId, requestKey }) => {
         const params = new URLSearchParams()
         appendParam(params, 'customerId', customerId); appendParam(params, 'tenantId', tenantId)
+        appendParam(params, 'requestKey', requestKey)
         return `/runtime-instances/${encodeURIComponent(runtimeInstanceId)}/acquisition-runs/${encodeURIComponent(runId)}?${params}`
       },
       providesTags: getRuntimeRendererTags,
@@ -1299,6 +1307,9 @@ export const {
   useGetWebResearchRunsQuery,
   useGetWebResearchRunQuery,
   useGetAcquisitionRunsQuery,
+  useGetDocumentUploadPolicyQuery,
+  useLazyGetAcquisitionRunsQuery,
+  useLazyGetAcquisitionRunQuery,
   useGetResearchConfigurationQuery,
   useCancelAcquisitionRunMutation,
   useGetAcquisitionRunQuery,

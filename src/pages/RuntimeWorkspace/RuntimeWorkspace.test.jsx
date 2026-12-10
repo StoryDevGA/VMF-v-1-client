@@ -1,3 +1,4 @@
+import { uploadPolicyRead, stagedDocumentReferences, testSectionDocumentId } from '../../test/documentUploadFixtures.js'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { StrictMode } from 'react'
 import { readFileSync } from 'node:fs'
@@ -57,7 +58,12 @@ vi.mock('../../hooks/useTenantContext.js', () => ({
   useTenantContext: vi.fn(),
 }))
 
+const uploads = vi.hoisted(() => ({ release: vi.fn(), transfer: vi.fn(), policy: vi.fn(), find: vi.fn(), detail: vi.fn() }))
+vi.mock('../../utils/documentUploads.js', async importOriginal => ({ ...await importOriginal(), releaseDocumentUploads: (...args) => uploads.release(...args), uploadDocuments: (...args) => uploads.transfer(...args) }))
 vi.mock('../../store/api/runtimeInstanceApi.js', () => ({
+  useGetDocumentUploadPolicyQuery: (...args) => uploads.policy(...args),
+  useLazyGetAcquisitionRunsQuery: () => [uploads.find],
+  useLazyGetAcquisitionRunQuery: () => [uploads.detail],
   useGetRuntimeDiscoveryContradictionsQuery: vi.fn(),
   useReviewRuntimeDiscoveryContradictionMutation: vi.fn(() => [vi.fn(), { isLoading: false }]),
   useAcceptRuntimeDiscoveryMutation: vi.fn(),
@@ -1409,6 +1415,13 @@ describe('RuntimeWorkspace', () => {
   })
 
   beforeEach(() => {
+    uploads.release.mockReset()
+    uploads.transfer.mockReset().mockImplementation(stagedDocumentReferences)
+    uploads.policy.mockReset().mockReturnValue(uploadPolicyRead)
+    const receipt = args => acquisitionReceipt({ ...args, body: { requestKey: args.requestKey } }).data.acquisitionRun
+    uploads.find.mockReset().mockImplementation(args => ({ unwrap: async () => ({ data: { contractVersion: 'acquisition-run.v1',
+      requestedRequestKey: args.requestKey, scope: receipt(args).scope, items: [receipt(args)], hasMore: false } }) }))
+    uploads.detail.mockReset().mockImplementation(args => ({ unwrap: async () => ({ data: receipt(args) }) }))
     useGetRuntimeDiscoveryContradictionsQuery.mockReturnValue({
       currentData: { data: { canReview: false, candidates: [] } },
       isLoading: false, isFetching: false, refetch: vi.fn(),
@@ -3584,10 +3597,10 @@ describe('RuntimeWorkspace', () => {
     const discoveryDocuments = within(discoverySection).getByRole('region', { name: /intelligence hub document context/i })
     expect(discoveryDocuments).toHaveTextContent('Source Documents')
     expect(discoveryDocuments).toHaveTextContent('Document Sources')
-    expect(discoveryDocuments).toHaveTextContent('Files are used only to extract evidence; originals are not stored.')
+    expect(discoveryDocuments).toHaveTextContent('Files are uploaded temporarily for evidence extraction.')
     expect(within(discoveryDocuments).getByRole('button', { name: /document storage note/i })).toBeInTheDocument()
     expect(within(discoveryDocuments).getByText(
-      'Original documents are not stored. Only extracted evidence and source details are retained.',
+      'Original files are held temporarily for extraction. Extracted evidence and source details remain available for review.',
     )).toBeInTheDocument()
 
     selectIntelligenceHubTab('Evidence')
@@ -4179,6 +4192,29 @@ describe('RuntimeWorkspace', () => {
     } }, isLoading: false, isFetching: false, error: null, refetch: refetchRenderer,
   })
 
+  it('keeps legacy brief editing available when the scoped file policy cannot be read', () => {
+    uploads.policy.mockReturnValue({ error: { status: 503 } })
+    useEditableAcquisitionFixture()
+    renderRuntimeWorkspace(); selectIntelligenceHubTab('Context')
+    expect(screen.getByLabelText('Document Sources')).toBeDisabled()
+    expect(screen.getByLabelText('Optional Notes')).toBeEnabled()
+    expect(uploads.transfer).not.toHaveBeenCalled()
+  })
+  it('suppresses a legacy final acquisition when the session changes during a file transfer', async () => {
+    let finish
+    uploads.transfer.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    useEditableAcquisitionFixture()
+    renderRuntimeWorkspace(); selectIntelligenceHubTab('Context')
+    await userEvent.upload(screen.getByLabelText('Document Sources'), new File(['sample'], 'sample.txt'))
+    await screen.findByText('sample.txt')
+    expect(uploads.transfer).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: /extract intelligence hub document evidence/i }))
+    expect(uploads.transfer).toHaveBeenCalledOnce()
+    act(() => clearTokens())
+    await act(async () => finish([]))
+    expect(updateRuntimeDiscoveryInputs).not.toHaveBeenCalled()
+    expect(executeRuntimeAction).not.toHaveBeenCalled()
+  })
   it('legacy Run checks freeze original payload and preserve newly staged documents', async () => {
     const user = userEvent.setup()
     useEditableAcquisitionFixture()
@@ -4196,7 +4232,8 @@ describe('RuntimeWorkspace', () => {
       return { data: { data: rendererPayload } }
     })
     await user.click(screen.getByRole('button', { name: /^check original acquisition request$/i }))
-    expect(updateRuntimeDiscoveryInputs.mock.lastCall[0]).toEqual(original)
+    expect(updateRuntimeDiscoveryInputs).toHaveBeenCalledOnce()
+    expect(uploads.find.mock.lastCall[0].requestKey).toBe(original.body.requestKey)
     expect(await screen.findByText(/current changes were not submitted/i)).toBeInTheDocument()
     expect(screen.getByText('new-unsent.txt')).toBeInTheDocument()
     expect(screen.getByLabelText('Optional Notes')).toHaveValue('New unsent notes')
@@ -4233,7 +4270,8 @@ describe('RuntimeWorkspace', () => {
     const original = updateRuntimeDiscoveryInputs.mock.lastCall[0]
     act(() => setTokens({ accessToken: null, refreshToken: null }, { preserveSession: true }))
     await user.click(screen.getByRole('button', { name: /^check original acquisition request$/i }))
-    expect(updateRuntimeDiscoveryInputs.mock.lastCall[0]).toEqual(original)
+    expect(updateRuntimeDiscoveryInputs).toHaveBeenCalledOnce()
+    expect(uploads.find.mock.lastCall[0].requestKey).toBe(original.body.requestKey)
   })
 
   it('legacy Run check remains reachable when new action authority and stamp become unavailable', async () => {
@@ -4247,7 +4285,8 @@ describe('RuntimeWorkspace', () => {
       actions: [{ actionKey: 'BUILD_EVIDENCE_PACK', enabled: false, disabledReason: 'Revision locked' }] })
     view.rerender(runtimeWorkspaceTree())
     await user.click(screen.getByRole('button', { name: /^check original acquisition request$/i }))
-    expect(executeRuntimeAction.mock.lastCall[0]).toEqual(original)
+    expect(executeRuntimeAction).toHaveBeenCalledOnce()
+    expect(uploads.find.mock.lastCall[0].requestKey).toBe(original.body.requestKey)
     expect(await screen.findByText(/current changes were not submitted/i)).toBeInTheDocument()
   })
 
@@ -4370,7 +4409,8 @@ describe('RuntimeWorkspace', () => {
     await user.click(screen.getByRole('button', { name: /build evidence pack/i }))
 
     expect(updateRuntimeDiscoveryInputs).toHaveBeenCalledWith({
-      runtimeInstanceId: 'value-narrative-001',
+      runtimeInstanceId: 'value-narrative-001', disableAuthReplay: true,
+      customerId: '507f1f77bcf86cd799439012', tenantId: '507f1f77bcf86cd799439013',
       body: {
         requestKey: expect.any(String),
         acquisitionProfile: 'STANDARD',
@@ -4457,7 +4497,8 @@ describe('RuntimeWorkspace', () => {
     await user.click(within(discoveryDocuments).getByRole('button', { name: /extract intelligence hub document evidence/i }))
 
     expect(updateRuntimeDiscoveryInputs).toHaveBeenCalledWith({
-      runtimeInstanceId: 'value-narrative-001',
+      runtimeInstanceId: 'value-narrative-001', disableAuthReplay: true,
+      customerId: '507f1f77bcf86cd799439012', tenantId: '507f1f77bcf86cd799439013',
       body: {
         requestKey: expect.any(String),
         acquisitionProfile: 'STANDARD',
@@ -4467,7 +4508,7 @@ describe('RuntimeWorkspace', () => {
             mimeType: 'text/plain',
             assetType: 'CUSTOMER_DOCUMENT',
             sizeBytes: discoveryDocument.size,
-            contentBase64: expect.stringMatching(/^data:text\/plain;base64,/),
+            uploadId: expect.any(String),
           }),
         ],
         inputs: {
@@ -4556,9 +4597,10 @@ describe('RuntimeWorkspace', () => {
   })
 
   it('blocks evidence refresh while selected discovery documents are still preparing', async () => {
+    useEditableAcquisitionFixture()
     const OriginalFileReader = window.FileReader
     window.FileReader = class PendingFileReader {
-      readAsDataURL() {}
+      readAsArrayBuffer() {}
     }
 
     try {
@@ -4588,6 +4630,7 @@ describe('RuntimeWorkspace', () => {
   })
 
   it('blocks evidence refresh after discovery document validation fails', async () => {
+    useEditableAcquisitionFixture()
     const user = userEvent.setup()
 
     renderRuntimeWorkspace()
@@ -4604,7 +4647,7 @@ describe('RuntimeWorkspace', () => {
     })
 
     expect(await screen.findByRole('status', {
-      name: /status: customer-notes\.exe is not a supported Intelligence Hub document type/i,
+      name: /status: customer-notes\.exe is not a supported document type/i,
     })).toBeInTheDocument()
     const discoveryDocuments = screen.getByRole('region', { name: /intelligence hub document context/i })
     expect(within(discoveryDocuments).queryByRole('button', { name: /^extract evidence$/i })).not.toBeInTheDocument()
@@ -4664,7 +4707,7 @@ describe('RuntimeWorkspace', () => {
       runtimeInstanceId: 'value-narrative-001',
       customerId: '507f1f77bcf86cd799439012',
       tenantId: '507f1f77bcf86cd799439013',
-      actionKey: 'BUILD_EVIDENCE_PACK',
+      actionKey: 'BUILD_EVIDENCE_PACK', disableAuthReplay: true,
       body: {
         requestKey: expect.any(String),
         acquisitionProfile: 'STANDARD',
@@ -4732,7 +4775,7 @@ describe('RuntimeWorkspace', () => {
       runtimeInstanceId: 'value-narrative-001',
       customerId: '507f1f77bcf86cd799439012',
       tenantId: '507f1f77bcf86cd799439013',
-      actionKey: 'BUILD_EVIDENCE_PACK',
+      actionKey: 'BUILD_EVIDENCE_PACK', disableAuthReplay: true,
       body: {
         requestKey: expect.any(String),
         acquisitionProfile: 'ENHANCED',
@@ -6698,10 +6741,10 @@ describe('RuntimeWorkspace', () => {
 
     const sectionEvidenceRegion = screen.getByRole('region', { name: 'Section evidence' })
     expect(within(sectionEvidenceRegion).queryByRole('button', { name: /^extract evidence$/i })).not.toBeInTheDocument()
-    expect(sectionEvidenceRegion).toHaveTextContent('Files are used only to extract evidence; originals are not stored.')
+    expect(sectionEvidenceRegion).toHaveTextContent('Files are uploaded temporarily for evidence extraction.')
     expect(within(sectionEvidenceRegion).getByRole('button', { name: /document storage note/i })).toBeInTheDocument()
     expect(within(sectionEvidenceRegion).getByText(
-      'Original documents are not stored. Only extracted evidence and source details are retained.',
+      'Original files are held temporarily for extraction. Extracted evidence and source details remain available for review.',
     )).toBeInTheDocument()
     const sectionDocument = new File(
       [new Uint8Array(3_000_000).fill(65)],
@@ -6730,10 +6773,17 @@ describe('RuntimeWorkspace', () => {
 
     await user.upload(sectionFileInput, sectionDocument)
     expect(await within(sectionEvidenceRegion).findByText('section-notes.pptx')).toBeInTheDocument()
+    const scope = { sectionKey: 'customer_problem', runtimePath: 'framework_state.sections.customer_problem' }
+    refetchRenderer.mockResolvedValueOnce({ data: { data: { ...rendererPayload,
+      runtimeInstance: { ...rendererPayload.runtimeInstance, updatedAt: '2026-05-19T08:15:00.000Z' },
+      sections: [{ ...scope, sectionEvidence: { documents: [{ sectionDocumentId: testSectionDocumentId, sourceId: testSectionDocumentId,
+        status: 'PROCESSED', fileName: sectionDocument.name, mimeType: sectionDocument.type, sizeBytes: sectionDocument.size }],
+      evidenceObjects: [{ ...scope, sourceId: testSectionDocumentId, reviewStatus: 'PENDING' }] } }] } } })
     await user.click(within(sectionEvidenceRegion).getByRole('button', { name: /^extract evidence$/i }))
 
     expect(updateRuntimeSectionEvidence).toHaveBeenCalledWith({
-      runtimeInstanceId: 'value-narrative-001',
+      runtimeInstanceId: 'value-narrative-001', disableAuthReplay: true,
+      customerId: '507f1f77bcf86cd799439012', tenantId: '507f1f77bcf86cd799439013',
       body: {
         runtimePath: 'framework_state.sections.customer_problem',
         sectionKey: 'customer_problem',
@@ -6741,11 +6791,9 @@ describe('RuntimeWorkspace', () => {
           expect.objectContaining({
             fileName: 'section-notes.pptx',
             mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-            assetType: 'SECTION_SUPPORTING_FILE',
+            assetType: 'CUSTOMER_DOCUMENT',
             sizeBytes: sectionDocument.size,
-            contentBase64: expect.stringMatching(
-              /^data:application\/vnd\.openxmlformats-officedocument\.presentationml\.presentation;base64,/,
-            ),
+            uploadId: expect.any(String),
           }),
         ],
         expectedUpdatedAt: '2026-05-19T08:00:00.000Z',
@@ -6756,6 +6804,32 @@ describe('RuntimeWorkspace', () => {
     expect(await screen.findByText(/evidence extracted/i)).toBeInTheDocument()
   })
 
+  it('checks a lost original section upload by issued ID without a second mutation', async () => {
+    const user = userEvent.setup(), file = new File(['test'], 'original.txt', { type: 'text/plain' })
+    unwrapUpdateRuntimeSectionEvidence.mockRejectedValueOnce({ status: 502 })
+    renderRuntimeWorkspace()
+    await user.click(screen.getByRole('button', { name: /customer problem/i })); selectRuntimeSectionTab('Context')
+    const region = screen.getByRole('region', { name: 'Section evidence' })
+    await user.upload(within(region).getByLabelText('Supporting Files'), file)
+    await within(region).findByText(file.name)
+    await user.click(within(region).getByRole('button', { name: /^extract evidence$/i }))
+    const check = await within(region).findByRole('button', { name: 'Check original extraction' })
+    expect(within(region).getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    expect(within(region).getByLabelText('Supporting Files')).toBeDisabled()
+    const published = id => ({ data: { data: { ...rendererPayload, runtimeInstance: { ...rendererPayload.runtimeInstance, updatedAt: '2026-05-19T09:00:00Z' },
+      sections: [{ sectionKey: 'customer_problem', runtimePath: 'framework_state.sections.customer_problem', sectionEvidence: {
+        documents: [{ sectionDocumentId: id, sourceId: id, status: 'PROCESSED', fileName: file.name, mimeType: file.type, sizeBytes: file.size }],
+        evidenceObjects: [{ sectionKey: 'customer_problem', runtimePath: 'framework_state.sections.customer_problem', sourceId: id, reviewStatus: 'PENDING' }] } }] } } })
+    refetchRenderer.mockResolvedValueOnce(published('section_document_bbbbbbbbbbbbbbbb'))
+    await user.click(check)
+    expect(await screen.findByText(/original extraction could not be verified/)).toBeVisible()
+    expect(within(region).queryByRole('button', { name: /^extract evidence$/i })).toBeNull()
+    refetchRenderer.mockResolvedValueOnce(published(testSectionDocumentId))
+    await user.click(check)
+    expect(await screen.findByText(/Current section receipts and pending evidence verified/)).toBeVisible()
+    expect(updateRuntimeSectionEvidence).toHaveBeenCalledOnce()
+    expect(uploads.release).not.toHaveBeenCalled()
+  })
   it('preserves staged section supporting files and avoids success refetch when upload fails', async () => {
     const user = userEvent.setup()
     unwrapUpdateRuntimeSectionEvidence.mockRejectedValueOnce({

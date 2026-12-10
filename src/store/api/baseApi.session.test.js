@@ -15,6 +15,16 @@ beforeEach(() => { clearTokens(); rawQuery.mockReset() })
 afterEach(() => vi.useRealTimers())
 
 describe('session-scoped token recovery', () => {
+  it('returns a final document command 401 without rotating the token or resending the request', async () => {
+    const original = jwt()
+    setTokens({ accessToken: original, refreshToken: 'original' })
+    rawQuery.mockResolvedValue({ error: { status: 401, data: { code: 'AUTH_TOKEN_INVALID' } } })
+    const command = { url: '/section-evidence', method: 'PATCH', body: { documentSources: [] }, disableAuthReplay: true }
+    expect(await baseQueryWithReauth(command, apiFor(), {})).toMatchObject({ error: { status: 401 } })
+    expect(rawQuery).toHaveBeenCalledOnce()
+    expect(rawQuery.mock.calls[0][0]).toBe(command)
+    expect(getAccessToken()).toBe(original)
+  })
   it('does not begin token rotation for an already canceled request', async () => {
     setTokens({ accessToken: jwt(-1), refreshToken: 'original' })
     const controller = new AbortController()

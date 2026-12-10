@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useSelector } from 'react-redux'
 import { useSearchParams } from 'react-router-dom'
 import { Badge } from '../../components/Badge'
 import { Button, ButtonGroup } from '../../components/Button'
 import { Card } from '../../components/Card'
 import { ConfirmationDialog } from '../../components/ConfirmationDialog'
+import { DocumentUploadPolicyRetry } from '../../components/DocumentUploadPolicyRetry/DocumentUploadPolicyRetry.jsx'
 import { Dialog } from '../../components/Dialog'
 import { Link } from '../../components/Link'
 import { Status } from '../../components/Status'
@@ -19,9 +20,10 @@ import { getSessionRevision, subscribeToSession } from '../../utils/tokenStorage
 import { getExecutionWorkspaceDestinationHref } from '../../utils/runtimeWorkspace.js'
 import { normalizeError } from '../../utils/errors.js'
 import { useGetRuntimeRendererQuery, useGetRuntimeStateBootstrapQuery, useGetRuntimeStateSectionSummaryQuery,
-  useExecuteRuntimeActionMutation, useAcceptRuntimeSectionMutation, useMutateRuntimeStateMutation, useUpdateRuntimeSectionEvidenceMutation, useReviewRuntimeSectionEvidenceMutation } from '../../store/api/runtimeInstanceApi.js'
-import { buildDiscoveryDocumentSource, DISCOVERY_DOCUMENT_ACCEPT, DISCOVERY_DOCUMENT_MAX_COUNT, DOCUMENT_EXTRACTION_HELPER_TEXT, formatDocumentSize, formatSectionSupportingFileError } from '../../utils/discoveryAcquisition.js'
-import { sectionDocuments, sectionEvidence, reviewableSectionEvidence, verifiedSectionEvidenceReview, verifiedSectionFileUpload } from './sectionFilesModel.js'
+  useExecuteRuntimeActionMutation, useAcceptRuntimeSectionMutation, useMutateRuntimeStateMutation, useUpdateRuntimeSectionEvidenceMutation, useReviewRuntimeSectionEvidenceMutation, useGetDocumentUploadPolicyQuery } from '../../store/api/runtimeInstanceApi.js'
+import { formatDocumentSize, formatSectionSupportingFileError } from '../../utils/discoveryAcquisition.js'
+import { documentAccept, documentCommandRefused, prepareDocumentSelection, readDocumentUploadPolicy, releaseDocumentUploads, unavailableUploadPolicy, uploadDocuments, uploadLimitsLabel } from '../../utils/documentUploads.js'
+import { sectionDocuments, sectionEvidence, recoveredSectionFileUpload, reviewableSectionEvidence, verifiedSectionEvidenceReview, verifiedSectionFileUpload } from './sectionFilesModel.js'
 import { readUnderstandingCatalogue, readUnderstandingBasis, readRevisionContinuity, understandingContent, understandingLineageHref, sectionContextText, sectionContextValue, sameSectionInput } from './understandingModel.js'
 import '../IntelligenceHub/IntelligenceHub.css'
 import './WorkspaceStructure.css'
@@ -71,6 +73,11 @@ export function ScopedStructure({ scope, session, canUpdate, search, setSearch, 
   const sectionRead = useGetRuntimeStateSectionSummaryQuery({ ...readArgs, sectionKey: selected?.nativeKey || '' }, { skip: skip || !selected, refetchOnMountOrArgChange: true })
   const loading = [rendererRead, bootstrapRead, sectionRead].some(read => read.isLoading || read.isFetching)
   const basis = !loading && !sectionRead.error ? readUnderstandingBasis(catalogue, sectionRead.currentData ?? sectionRead.data, requestedKey, canUpdate) : null
+  const policyRead = useGetDocumentUploadPolicyQuery(readArgs, { skip: skip || !basis?.editable })
+  const uploadPolicy = readDocumentUploadPolicy(policyRead)
+  const unverifiedUploads = useRef(new Map())
+  const uploadController = useRef(null)
+  useLayoutEffect(() => () => { uploadController.current?.abort() }, [session, requestedKey, basis?.signature, basis?.editable])
   const [execute] = useExecuteRuntimeActionMutation(), [accept] = useAcceptRuntimeSectionMutation(), [mutate] = useMutateRuntimeStateMutation()
   const [upload] = useUpdateRuntimeSectionEvidenceMutation()
   const [reviewEvidence] = useReviewRuntimeSectionEvidenceMutation()
@@ -85,13 +92,14 @@ export function ScopedStructure({ scope, session, canUpdate, search, setSearch, 
   const discard = useCallback(() => { setDraft(null); setFiles(null); setFileError(''); setPending(null); onDraftState({ dirty: false }) }, [onDraftState])
   useEffect(() => { onDraftState({ dirty, busy, discard }); return () => onDraftState({ dirty: false }) }, [dirty, busy, discard, onDraftState])
   const alive = useRef(true), flight = useRef(false), frame = useRef(null)
+  const target = useMemo(() => ({ requestedKey, session }), [requestedKey, session])
   useLayoutEffect(() => {
-    const current = { basis, requestedKey, canUpdate, pending, busy, blocked }
+    const current = { basis, target, canUpdate, pending, busy, blocked }
     frame.current = current
     return () => { if (frame.current === current) frame.current = null }
   })
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
-  const owns = () => alive.current && getSessionRevision() === session && frame.current?.requestedKey === requestedKey
+  const owns = () => alive.current && getSessionRevision() === session && frame.current?.target === target
   const chooseFiles = async event => {
     const selectedFiles = Array.from(event.target.files || [])
     event.target.value = ''
@@ -99,18 +107,15 @@ export function ScopedStructure({ scope, session, canUpdate, search, setSearch, 
     if (!owns() || flight.current || !basis?.editable || !basis.section.allowedOperations?.includes('WRITE') || blocked
       || files && files.signature !== basis.signature) return
     const signature = files?.signature || basis.signature
+    const controller = new AbortController()
+    uploadController.current = controller
+    const ownsSelection = () => owns() && !controller.signal.aborted && frame.current?.basis?.signature === signature
     flight.current = true; setBusy(true); setFileError('')
     try {
-      const prepared = [...(files?.documents || [])]
-      for (const file of selectedFiles) {
-        const document = { ...await buildDiscoveryDocumentSource(file), assetType: 'SECTION_SUPPORTING_FILE' }
-        if (!prepared.some(item => item.fileName === document.fileName && item.mimeType === document.mimeType
-          && item.sizeBytes === document.sizeBytes && item.contentBase64 === document.contentBase64)) prepared.push(document)
-        if (prepared.length > DISCOVERY_DOCUMENT_MAX_COUNT) throw new Error('Select up to five supporting files per batch.')
-      }
-      if (owns()) setFiles({ signature, documents: prepared })
-    } catch (error) { if (owns()) setFileError(error.message) }
-    finally { flight.current = false; if (owns()) setBusy(false) }
+      const prepared = await prepareDocumentSelection(files?.documents || [], selectedFiles, uploadPolicy, ownsSelection)
+      if (ownsSelection()) setFiles({ signature, documents: prepared })
+    } catch (error) { if (ownsSelection()) setFileError(error.message) }
+    finally { uploadController.current = null; flight.current = false; if (alive.current) setBusy(false) }
   }
   const href = destination => getExecutionWorkspaceDestinationHref(destination, scope.workspaceId, scope.runtimeInstanceId)
   const hubHref = view => `${href('intelligence')}&view=${view}`
@@ -134,6 +139,16 @@ export function ScopedStructure({ scope, session, canUpdate, search, setSearch, 
     flight.current = true; setBusy(true); setPending(null)
     try {
       const current = await refresh()
+      if (!uploadPolicy && basis?.editable && owns()) await policyRead.refetch()
+      if (!owns()) return
+      const previous = unverifiedUploads.current.get(requestedKey)
+      if (previous) {
+        if (!recoveredSectionFileUpload(previous, current)) {
+          setBlocked(true); setMessage('The original extraction could not be verified. Check this section again before submitting another batch.'); return
+        }
+        unverifiedUploads.current.delete(requestedKey)
+        setFiles(null); setFileError(''); setBlocked(false); setMessage('The original extraction is verified in this section.'); return
+      }
       if (owns() && current && draft) {
         if (sameSectionInput(current.detail.input, sectionContextValue(current.section, current.detail.input, draft.value))) setDraft(null)
         else if (sectionContextText(current.section, current.detail.input) === draft.savedInput) setDraft({ ...draft, signature: current.signature })
@@ -146,6 +161,8 @@ export function ScopedStructure({ scope, session, canUpdate, search, setSearch, 
     : blocked ? 'Refresh and inspect the current section basis before another command.'
       : busy ? 'Wait for the current section command to finish.'
         : kind === 'UPLOAD_FILES' ? !basis.editable || !basis.section.allowedOperations?.includes('WRITE') ? 'This revision or your current authority permits inspection only.'
+          : unverifiedUploads.current.has(requestedKey) ? 'Refresh and inspect the original extraction before another upload.'
+          : !uploadPolicy ? unavailableUploadPolicy
           : !sectionDocuments(basis) || !sectionEvidence(basis) ? 'Current section file and evidence receipts are unavailable. Refresh and inspect before extraction.'
           : contextDirty ? 'Save or discard unsaved section context before extracting files.'
             : !files?.documents.length ? 'Choose supporting files before extraction.'
@@ -170,10 +187,24 @@ export function ScopedStructure({ scope, session, canUpdate, search, setSearch, 
       || !current.basis?.editable || current.basis.signature !== basis?.signature || command.signature !== current.basis.signature || reason(command.kind, command)
       || command.kind === 'REVIEW_EVIDENCE' && !sameSectionInput(command.evidence, reviewableSectionEvidence(basis, command.evidenceObjectId))) return
     flight.current = true; setBusy(true); setBlocked(true); setPending(null); setMessage('Submitting the selected section command…')
+    let batch
+    let extractionSent = false
     try {
       const body = { expectedUpdatedAt: basis.expectedUpdatedAt, runtimePath: basis.section.runtimePath, sectionKey: basis.section.sectionKey }
       let uploadResponse
-      if (command.kind === 'UPLOAD_FILES') uploadResponse = await upload({ runtimeInstanceId: scope.runtimeInstanceId, body: { ...body, documentSources: command.documents } }).unwrap()
+      if (command.kind === 'UPLOAD_FILES') {
+        const controller = new AbortController()
+        uploadController.current = controller
+        const ownsTransfer = () => owns() && !controller.signal.aborted && frame.current?.canUpdate
+          && frame.current.basis?.editable && frame.current.basis.signature === command.signature
+        batch = await uploadDocuments(command.documents, scope, 'section', body.sectionKey, ownsTransfer, controller.signal, policyRead.refetch)
+        if (!ownsTransfer()) throw new Error('The selected section or upload authority changed.')
+        const attempt = { before: basis, ...batch }
+        unverifiedUploads.current.set(requestedKey, attempt)
+        extractionSent = true
+        uploadResponse = await upload({ ...args, disableAuthReplay: true, body: { ...body, documentSources: batch.references } }).unwrap()
+        attempt.response = uploadResponse
+      }
       else if (command.kind === 'REVIEW_EVIDENCE') uploadResponse = await reviewEvidence({ runtimeInstanceId: scope.runtimeInstanceId, evidenceObjectId: command.evidenceObjectId, body: { ...body, reviewStatus: command.reviewStatus } }).unwrap()
       else if (command.kind === 'SAVE_CONTEXT') {
         if (command.text !== draft?.value) return
@@ -184,7 +215,7 @@ export function ScopedStructure({ scope, session, canUpdate, search, setSearch, 
       const current = await refresh()
       if (!owns()) return
       const verified = current?.editable && current.expectedUpdatedAt !== basis.expectedUpdatedAt && (command.kind === 'UPLOAD_FILES'
-        ? verifiedSectionFileUpload(basis, current, command.documents, uploadResponse)
+        ? verifiedSectionFileUpload(basis, current, batch.references, uploadResponse, batch.sectionDocumentIds)
         : command.kind === 'REVIEW_EVIDENCE' ? verifiedSectionEvidenceReview(basis, current, command, uploadResponse)
         : command.kind === 'SAVE_CONTEXT'
         ? sameSectionInput(current.detail.input, command.value) && (!basis.generated && !basis.accepted || !current.generated && !current.accepted)
@@ -194,13 +225,19 @@ export function ScopedStructure({ scope, session, canUpdate, search, setSearch, 
         : understandingContent(current.generated).trim() && current.generated.generatedAt !== basis.generated?.generatedAt && !current.acceptedCurrent)
       setBlocked(!verified)
       if (verified && command.kind === 'SAVE_CONTEXT') discard()
-      if (verified && command.kind === 'UPLOAD_FILES') { setFiles(null); setFileError('') }
+      if (verified && command.kind === 'UPLOAD_FILES') { unverifiedUploads.current.delete(requestedKey); setFiles(null); setFileError('') }
       setMessage(verified ? command.kind === 'REVIEW_EVIDENCE' ? 'Section evidence decision verified. Inspect generation eligibility and any Understanding invalidation before continuing.' : command.kind === 'UPLOAD_FILES' ? 'Supporting files extracted. Current section receipts and pending evidence verified; Understanding is unchanged.' : command.kind === 'SAVE_CONTEXT' ? 'Section context saved. Current saved input and revision basis verified.' : command.kind === 'ACCEPT' ? 'Understanding accepted. Current content and decision record verified.'
         : 'Understanding generated. Current reads verified; inspect it before deciding acceptance.'
         : 'The command was submitted, but its current result could not be verified. Refresh and inspect before continuing.')
     } catch (failure) {
+      if (command.kind === 'UPLOAD_FILES' && (!extractionSent || documentCommandRefused(failure))) {
+        unverifiedUploads.current.delete(requestedKey)
+        if (batch) await releaseDocumentUploads(batch.references, scope, 'section', basis.section.sectionKey, session)
+        if (owns()) { setBlocked(false); setMessage(formatSectionSupportingFileError(failure)) }
+        return
+      }
       if (owns()) setMessage(`${command.kind === 'UPLOAD_FILES' ? formatSectionSupportingFileError(failure) : normalizeError(failure).message} Refresh and inspect before another command.`)
-    } finally { flight.current = false; if (owns()) setBusy(false) }
+    } finally { uploadController.current = null; flight.current = false; if (alive.current) setBusy(false) }
   }
   const index = catalogue?.sections.findIndex(row => row.sectionKey === requestedKey) ?? -1
   const section = basis?.section || selected, detail = basis?.detail
@@ -258,12 +295,13 @@ export function ScopedStructure({ scope, session, canUpdate, search, setSearch, 
                 <Button size="sm" variant="ghost" disabled={!dirty || busy} title="Discard unsaved context and staged files." onClick={discard}>Discard changes</Button></ButtonGroup><p>{reason('SAVE_CONTEXT')}</p>
             </> : <><div className="workspace-structure__content">{printable(detail?.input)}</div><p>This context format is available for inspection only.</p></>}
             <p>Changing saved context archives this section's generated and accepted Understanding and resets readiness. Inspect the resulting section before generating again.</p>
-            <section aria-label="Section supporting files"><h3>Section evidence</h3><p>{DOCUMENT_EXTRACTION_HELPER_TEXT}</p>
+            <section aria-label="Section supporting files"><h3>Section evidence</h3>
               <p>Extraction appends pending section evidence. It does not accept evidence, generate Understanding or replace the current accepted Understanding.</p>
-              <label htmlFor="section-supporting-files">Supporting files (up to 5; 2.5 MB each, PPTX up to 40 MB)</label>
-              <input ref={fileInput} id="section-supporting-files" type="file" multiple accept={DISCOVERY_DOCUMENT_ACCEPT} onChange={chooseFiles}
-                disabled={busy || blocked || !basis?.editable || !basis.section.allowedOperations?.includes('WRITE') || Boolean(pending) || Boolean(files && files.signature !== basis.signature)} />
-              <p>{files?.documents.length || 0} of 5 files staged locally. Further selections add to this batch; identical files are included once.</p>
+              <label htmlFor="section-supporting-files">Supporting files ({uploadLimitsLabel(uploadPolicy)})</label>
+              {basis?.editable && !uploadPolicy ? <DocumentUploadPolicyRetry read={policyRead} /> : null}
+              <input ref={fileInput} id="section-supporting-files" type="file" multiple accept={documentAccept(uploadPolicy)} onChange={chooseFiles}
+                disabled={!uploadPolicy || busy || blocked || !basis?.editable || !basis.section.allowedOperations?.includes('WRITE') || Boolean(pending) || Boolean(files && files.signature !== basis.signature)} />
+              {uploadPolicy ? <p>{files?.documents.length || 0} of {uploadPolicy.maxFiles} files staged locally. Further selections add to this batch. Identical files are included once.</p> : null}
               {files?.documents.length ? <ul className="intelligence-hub__staged-documents" aria-label="Staged section supporting files">{files.documents.map((document, index) => <li key={index}><span>{document.fileName} · {formatDocumentSize(document.sizeBytes)}</span>
                 <Button size="sm" variant="ghost" disabled={busy || Boolean(pending)} aria-label={`Remove staged supporting file ${index + 1}: ${document.fileName}`} onClick={() => { const remaining = files.documents.filter((_, i) => i !== index); setFiles(remaining.length ? { ...files, documents: remaining } : null); setFileError(''); fileInput.current?.focus() }}>Remove</Button></li>)}</ul> : null}
               {fileError ? <p role="alert">{fileError}</p> : null}
@@ -315,7 +353,7 @@ export function ScopedStructure({ scope, session, canUpdate, search, setSearch, 
       confirmLabel="Confirm evidence decision" loading={busy} onCancel={() => { if (!busy) setPending(null) }} onConfirm={confirm} />
     <ConfirmationDialog open={Boolean(pending && pending.kind !== 'REVIEW_EVIDENCE' && basis && pending.signature === basis.signature)} title={pending?.kind === 'UPLOAD_FILES' ? 'Extract supporting files' : pending?.kind === 'SAVE_CONTEXT' ? 'Save section context' : pending?.kind === 'ACCEPT' ? 'Accept Understanding' : 'Generate Understanding'}
       message={pending?.kind === 'UPLOAD_FILES' ? `Extract ${pending.documents.length} staged files for ${section.label}?` : pending?.kind === 'SAVE_CONTEXT' ? 'Save this additional context for the selected section?' : pending?.kind === 'ACCEPT' ? 'I have inspected this generated version and choose to accept it for this workspace revision.' : 'Generate this selected section using its current saved context, evidence and Framework package contracts.'}
-      detail={pending?.kind === 'UPLOAD_FILES' ? 'Originals are not retained. Extraction appends pending section evidence; it does not accept evidence or generate or accept Understanding.' : pending?.kind === 'SAVE_CONTEXT' ? 'A changed input archives this section’s current generated and accepted Understanding and resets readiness. Acceptance and publication remain separate decisions.' : pending?.kind === 'ACCEPT' ? 'Acceptance records your actor, time and this exact generated version. It does not complete Quality review or approve publication.' : 'Generation may call the configured reasoning provider. Regeneration replaces current proposed content and may invalidate earlier acceptance. Acceptance remains a separate decision.'}
+      detail={pending?.kind === 'UPLOAD_FILES' ? 'Files are uploaded temporarily for extraction. Extracted section evidence awaits review. Your current Understanding is preserved.' : pending?.kind === 'SAVE_CONTEXT' ? 'A changed input archives this section’s current generated and accepted Understanding and resets readiness. Acceptance and publication remain separate decisions.' : pending?.kind === 'ACCEPT' ? 'Acceptance records your actor, time and this exact generated version. It does not complete Quality review or approve publication.' : 'Generation may call the configured reasoning provider. Regeneration replaces current proposed content and may invalidate earlier acceptance. Acceptance remains a separate decision.'}
       confirmLabel={pending?.kind === 'UPLOAD_FILES' ? 'Confirm extraction' : pending?.kind === 'SAVE_CONTEXT' ? 'Confirm context save' : pending?.kind === 'ACCEPT' ? 'Confirm acceptance' : 'Confirm generation'} loading={busy} onCancel={() => { if (!busy) setPending(null) }} onConfirm={confirm} />
     <ConfirmationDialog open={Boolean(leave)} title="Unsaved section context" message="Discard your unsaved context and staged files and switch sections?"
       confirmLabel="Discard and continue" cancelLabel="Keep editing" onCancel={() => setLeave(null)}

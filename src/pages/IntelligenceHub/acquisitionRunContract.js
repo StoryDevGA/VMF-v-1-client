@@ -455,3 +455,17 @@ export const acquisitionRunFromError = (error, scope, requestKey) => readAcquisi
 export const acquisitionRunLabel = run => `${run.status.replaceAll('_', ' ')} · ${isPublicResearchRun(run)
   ? !isTerminalAcquisitionRun(run) ? 'Recorded research progress' : run.canonicalSaved ? 'Original evidence saved; see Review for decisions' : 'No original evidence saved'
   : isProviderFreeSearchRun(run) ? 'Search receipt recorded; no evidence saved' : run.canonicalSaved === true ? 'Revision saved' : run.canonicalSaved === false ? 'Revision not saved' : 'Outcome unconfirmed'}`
+
+export async function readOriginalAcquisitionRun({ scope, sessionRevision, requestKey, findRuns, getRun, owns }) {
+  const { runtimeInstanceId, customerId, tenantId } = scope
+  const args = { ...scope, sessionRevision, requestKey }
+  const page = (await findRuns(args).unwrap())?.data
+  if (!owns() || page?.contractVersion !== 'acquisition-run.v1' || page.requestedRequestKey !== requestKey
+    || page.scope?.customerId !== customerId || page.scope?.tenantId !== tenantId
+    || (page.scope?.runtimeInstanceKey !== runtimeInstanceId && page.scope?.runtimeInstanceId !== runtimeInstanceId)
+    || page.hasMore !== false || page.items?.length !== 1) return null
+  const candidate = readAcquisitionRun(page.items[0], scope, requestKey)
+  if (!candidate) return null
+  const receipt = readAcquisitionRun((await getRun({ ...args, runId: candidate.runId }).unwrap())?.data, scope, requestKey)
+  return owns() && receipt?.runId === candidate.runId ? receipt : null
+}
