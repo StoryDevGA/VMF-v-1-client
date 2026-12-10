@@ -1,3 +1,15 @@
+.workspace-structure {
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-normal);
+}
+:is(.workspace-structure__continuity, .workspace-structure__layout) h2 {
+  font-size: var(--font-size-base);
+  line-height: var(--line-height-snug);
+}
+:is(.workspace-structure__continuity, .workspace-structure__layout) :is(h3, h4) {
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-snug);
+}
 .workspace-structure__layout {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
@@ -5,12 +17,12 @@
   align-items: start;
 }
 .workspace-structure__continuity { margin-block: var(--spacing-md); min-width: 0; }
-.workspace-structure__continuity .card__header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--spacing-sm); }
+.workspace-structure__continuity .card__header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--spacing-sm); }
 .workspace-structure__continuity .card__body { display: grid; gap: var(--spacing-md); min-width: 0; }
 .workspace-structure__continuity :is(p, dd, a) { overflow-wrap: anywhere; }
 .workspace-structure__continuity dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--spacing-md); margin: 0; }
 .workspace-structure__continuity dl > div { min-width: 0; }
-.workspace-structure__continuity dt { color: var(--color-text-secondary); }
+.workspace-structure__continuity dt { color: var(--color-text-secondary); font-size: var(--font-size-xs); }
 .workspace-structure__continuity dd { margin: var(--spacing-xs) 0 0; }
 @media (max-width: 767px) {
   .workspace-structure__continuity dl { grid-template-columns: minmax(0, 1fr); }
@@ -25,7 +37,20 @@
   overflow-wrap: anywhere;
 }
 .workspace-structure__layout .card__body > * { min-width: 0; }
-.workspace-structure input[type="file"] { max-width: 100%; }
+.workspace-structure__supporting-files { margin-block-start: var(--spacing-md); }
+.workspace-structure__file-picker {
+  display: grid;
+  gap: var(--spacing-xs);
+  justify-items: start;
+  margin-block: var(--spacing-sm);
+}
+.workspace-structure__file-picker label { font-weight: var(--font-weight-semibold); }
+.workspace-structure__file-picker small {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-normal);
+}
+.workspace-structure__file-picker input { max-width: 100%; min-width: 0; }
 .workspace-structure .tabview__tab { flex-shrink: 0; }
 .workspace-structure__layout .btn {
   max-width: 100%;

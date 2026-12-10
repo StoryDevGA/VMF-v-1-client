@@ -295,12 +295,14 @@ export function ScopedStructure({ scope, session, canUpdate, search, setSearch, 
                 <Button size="sm" variant="ghost" disabled={!dirty || busy} title="Discard unsaved context and staged files." onClick={discard}>Discard changes</Button></ButtonGroup><p>{reason('SAVE_CONTEXT')}</p>
             </> : <><div className="workspace-structure__content">{printable(detail?.input)}</div><p>This context format is available for inspection only.</p></>}
             <p>Changing saved context archives this section's generated and accepted Understanding and resets readiness. Inspect the resulting section before generating again.</p>
-            <section aria-label="Section supporting files"><h3>Section evidence</h3>
+            <section className="workspace-structure__supporting-files" aria-label="Section supporting files"><h3>Section evidence</h3>
               <p>Extraction appends pending section evidence. It does not accept evidence, generate Understanding or replace the current accepted Understanding.</p>
-              <label htmlFor="section-supporting-files">Supporting files ({uploadLimitsLabel(uploadPolicy)})</label>
-              {basis?.editable && !uploadPolicy ? <DocumentUploadPolicyRetry read={policyRead} /> : null}
-              <input ref={fileInput} id="section-supporting-files" type="file" multiple accept={documentAccept(uploadPolicy)} onChange={chooseFiles}
-                disabled={!uploadPolicy || busy || blocked || !basis?.editable || !basis.section.allowedOperations?.includes('WRITE') || Boolean(pending) || Boolean(files && files.signature !== basis.signature)} />
+              <div className="workspace-structure__file-picker">
+                <label htmlFor="section-supporting-files">Supporting files <small>({uploadLimitsLabel(uploadPolicy)})</small></label>
+                {basis?.editable && !uploadPolicy ? <DocumentUploadPolicyRetry read={policyRead} /> : null}
+                <input ref={fileInput} id="section-supporting-files" type="file" multiple accept={documentAccept(uploadPolicy)} onChange={chooseFiles}
+                  disabled={!uploadPolicy || busy || blocked || !basis?.editable || !basis.section.allowedOperations?.includes('WRITE') || Boolean(pending) || Boolean(files && files.signature !== basis.signature)} />
+              </div>
               {uploadPolicy ? <p>{files?.documents.length || 0} of {uploadPolicy.maxFiles} files staged locally. Further selections add to this batch. Identical files are included once.</p> : null}
               {files?.documents.length ? <ul className="intelligence-hub__staged-documents" aria-label="Staged section supporting files">{files.documents.map((document, index) => <li key={index}><span>{document.fileName} · {formatDocumentSize(document.sizeBytes)}</span>
                 <Button size="sm" variant="ghost" disabled={busy || Boolean(pending)} aria-label={`Remove staged supporting file ${index + 1}: ${document.fileName}`} onClick={() => { const remaining = files.documents.filter((_, i) => i !== index); setFiles(remaining.length ? { ...files, documents: remaining } : null); setFileError(''); fileInput.current?.focus() }}>Remove</Button></li>)}</ul> : null}
