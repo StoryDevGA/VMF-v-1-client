@@ -40,8 +40,9 @@ vi.mock('../../store/api/runtimeInstanceApi.js', () => ({
     calls.sources(query, options)
     if (options.skip) return { refetch: calls.retry }
     const selectedSource = { ...source, ...state.recordedSource, label: state.longName || source.label, evidenceObjectCount: state.empty ? 0 : state.unknownCount ? null : source.evidenceObjectCount, evidenceCountCapped: Boolean(state.cappedCount) }
-    const rows = query.sourceId ? [selectedSource] : query.search ? [] : [selectedSource]
-    const data = { control: state.wrongScope ? { ...control, tenantId: 'another-tenant' } : control,
+    const parentQuery = query.sourceId === 'parent-email'
+    const rows = parentQuery ? state.parentRows : query.sourceId ? [selectedSource] : query.search ? [] : [selectedSource]
+    const data = { control: state.wrongScope || (parentQuery && state.wrongParentScope) ? { ...control, tenantId: 'another-tenant' } : control,
       sourceRegistry: rows, total: query.sourceId ? 1 : query.search ? 0 : 61, totalPages: 3,
       pageSize: 25, completeness: state.capped ? 'PARTIAL' : 'COMPLETE', totalCapped: state.capped }
     if (state.capped) { data.total = null; data.totalPages = null; data.sourceRegistry = Array.from({ length: 25 }, (_, i) => ({ ...source, sourceId: `s-${i}` })) }
@@ -79,6 +80,46 @@ it('keeps cache-only session and version on each read', () => {
   show('&sourceId=source-off-page')
   expect(calls.sources.mock.calls.every(([query]) => query.sessionRevision === 1 && query.stateVersion === control.stateVersion)).toBe(true)
   expect(calls.evidence.mock.calls.every(([query]) => query.sessionRevision === 1 && query.stateVersion === control.stateVersion)).toBe(true)
+})
+
+const parentEmail = { sourceId: 'parent-email', sourceType: 'EMAIL', label: 'Quarterly evidence note' }
+const attachment = { sourceType: 'EMAIL_ATTACHMENT', lineageRef: 'parent-email' }
+
+it.each(['Quarterly evidence note', 'A longer email subject '.repeat(20).trim()])('shows the recorded parent title for an off-page email (%s)', title => {
+  state.recordedSource = attachment
+  state.parentRows = [{ ...parentEmail, label: title }]
+  show('&sourceId=source-off-page')
+
+  expect(screen.getByText(`From email: ${title}`)).toBeInTheDocument()
+  expect(calls.sources).toHaveBeenCalledWith(expect.objectContaining({
+    sourceId: 'parent-email', runtimeInstanceId: 'revision-2', customerId: 'customer-1', tenantId: 'tenant-1',
+    stateVersion: control.stateVersion, sessionRevision: 1, page: 1, pageSize: 2,
+  }), { skip: false })
+})
+
+it.each([
+  ['wrong type', [{ ...parentEmail, sourceType: 'WEBSITE' }], false],
+  ['wrong ID', [{ ...parentEmail, sourceId: 'another-email' }], false],
+  ['wrong tenant', [parentEmail], true],
+  ['ambiguous result', [parentEmail, parentEmail], false],
+  ['missing title', [{ ...parentEmail, label: '', sourceRef: '<private@example.test>' }], false],
+])('does not show an unverified parent title for %s', (_scenario, rows, wrongScope) => {
+  state.recordedSource = attachment
+  state.parentRows = rows
+  state.wrongParentScope = wrongScope
+  show('&sourceId=source-off-page')
+
+  expect(screen.getByText('From email: Unavailable')).toBeInTheDocument()
+  expect(screen.queryByText('Quarterly evidence note')).not.toBeInTheDocument()
+  expect(screen.queryByText('<private@example.test>')).not.toBeInTheDocument()
+})
+
+it.each([undefined, 'source-off-page'])('does not look up missing or self-referencing attachment lineage (%s)', lineageRef => {
+  state.recordedSource = { ...attachment, lineageRef }
+  show('&sourceId=source-off-page')
+
+  expect(screen.getByText('From email: Unavailable')).toBeInTheDocument()
+  expect(calls.sources.mock.calls.filter(([, options]) => !options.skip)).toHaveLength(2)
 })
 it.each(['permission', 'inactive', 'version', 'error', 'fetching', 'session'])('rejects every captured Source navigation after %s departure', key => {
   const route = base + '&sourceId=source-off-page&sourceQuery=needle'
@@ -286,7 +327,7 @@ it('changes source type through the scoped select and preserves bounded query ow
   show(); const user = userEvent.setup()
   await user.selectOptions(screen.getByRole('combobox', { name: 'Source type' }), 'WEBSITE')
   expect(screen.getByLabelText('Route')).toHaveTextContent('sourceType=WEBSITE')
-  expect(calls.sources.mock.calls.filter(([query]) => !query.sourceId).at(-1)[0]).toEqual(expect.objectContaining({ sourceType: 'WEBSITE', page: 1, runtimeInstanceId: 'revision-2', tenantId: 'tenant-1' }))
+  expect(calls.sources.mock.calls.filter(([query, options]) => !query.sourceId && !options.skip).at(-1)[0]).toEqual(expect.objectContaining({ sourceType: 'WEBSITE', page: 1, runtimeInstanceId: 'revision-2', tenantId: 'tenant-1' }))
   expect(calls.record).not.toHaveBeenCalled()
 })
 it('shows three distinct summary counts and never substitutes selected source evidence for whole-revision evidence', () => {

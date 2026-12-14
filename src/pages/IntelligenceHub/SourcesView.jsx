@@ -114,6 +114,14 @@ export default function SourcesView({ workspaceId, revisionId, customerId, tenan
   const exactRead = useGetRuntimeStateSourcesQuery({ ...scope, sourceId: selectedId, page: 1, pageSize: 1 }, { skip: skip || !selectedId })
   const exact = !skip && selectedId ? scopedPayload(exactRead, scope) : null
   const selected = exact?.sourceRegistry?.length === 1 && exact.sourceRegistry[0]?.sourceId === selectedId ? exact.sourceRegistry[0] : null
+  const parentEmailId = selected?.sourceType === 'EMAIL_ATTACHMENT'
+    && identity(selected.lineageRef) && selected.lineageRef !== selectedId ? selected.lineageRef : ''
+  const parentEmailRead = useGetRuntimeStateSourcesQuery({ ...scope, sourceId: parentEmailId, page: 1, pageSize: 2 },
+    { skip: skip || !parentEmailId })
+  const parentEmailResult = parentEmailId ? scopedPayload(parentEmailRead, scope) : null
+  const parentEmail = parentEmailResult?.sourceRegistry?.length === 1 ? parentEmailResult.sourceRegistry[0] : null
+  const parentEmailTitle = parentEmail?.sourceId === parentEmailId && parentEmail?.sourceType === 'EMAIL'
+    && noControls(parentEmail.label) && parentEmail.label.length <= 1000 ? parentEmail.label.trim() : ''
   const searching = Boolean(query && !sourceId)
   const displayedEvidencePage = searching ? evidencePage : evidenceId ? 1 : sourceEvidencePage
   const evidenceRead = useGetRuntimeStateEvidenceQuery({ ...scope, page: displayedEvidencePage || 1, pageSize: 25,
@@ -154,6 +162,7 @@ export default function SourcesView({ workspaceId, revisionId, customerId, tenan
     onRefreshSummary?.()
     if (currentFrame() && !registryRead.isUninitialized) registryRead.refetch()
     if (currentFrame() && selectedId && !exactRead.isUninitialized) exactRead.refetch()
+    if (currentFrame() && parentEmailId && !parentEmailRead.isUninitialized) parentEmailRead.refetch()
     if (currentFrame() && (searching || selectedId) && !evidenceRead.isUninitialized) evidenceRead.refetch()
   }
   const lastRefresh = useRef(refreshToken)
@@ -162,8 +171,9 @@ export default function SourcesView({ workspaceId, revisionId, customerId, tenan
     lastRefresh.current = refreshToken
     if (!skip && getSessionRevision() === sessionRevision && !registryRead.isUninitialized) registryRead.refetch()
     if (!skip && selectedId && getSessionRevision() === sessionRevision && !exactRead.isUninitialized) exactRead.refetch()
+    if (!skip && parentEmailId && getSessionRevision() === sessionRevision && !parentEmailRead.isUninitialized) parentEmailRead.refetch()
     if (!skip && (searching || selectedId) && getSessionRevision() === sessionRevision && !evidenceRead.isUninitialized) evidenceRead.refetch()
-  }, [refreshToken, skip, selectedId, searching, registryRead, exactRead, evidenceRead, sessionRevision])
+  }, [refreshToken, skip, selectedId, parentEmailId, searching, registryRead, exactRead, parentEmailRead, evidenceRead, sessionRevision])
   useEffect(() => {
     if (selectionIntent.current === 'SEARCH_RESULTS' && searching && evidence) {
       selectionIntent.current = ''
@@ -308,6 +318,8 @@ export default function SourcesView({ workspaceId, revisionId, customerId, tenan
       </Card>
       <Card bordered={false} rounded={false} className="intelligence-hub__sources-detail" aria-label="Source evidence">
         <Card.Header><div><h2>{searching ? `Evidence matching “${query}”` : selected ? label(selected) : 'Selected source'}</h2>
+          {selected?.sourceType === 'EMAIL_ATTACHMENT' ? <p>From email: {parentEmailTitle || (parentEmailId
+            && (parentEmailRead.isLoading || parentEmailRead.isFetching) ? 'Loading…' : 'Unavailable')}</p> : null}
           {!searching && evidenceId ? <><p>{count(focusedPair ? evidence?.total : null, focusedPair && evidence?.totalCapped)} evidence objects matching this exact focus</p>
             <Button size="sm" variant="ghost" disabled={!focusedPair || skip} onClick={browseAll}>Browse all evidence from this source</Button></> : null}
           {sourceId && query ? <Button size="sm" variant="ghost" onClick={() => {
