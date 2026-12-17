@@ -1,11 +1,34 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
-import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import process from 'node:process'
+import { generateVersion } from './scripts/generate-version.mjs'
 
-// https://vite.dev/config/
+// Generate once per build. The bundle and public metadata must refer to the same instant.
+function buildIdentity() {
+  let metadata
+  return {
+    name: 'client-build-identity',
+    apply: 'build',
+    config() {
+      metadata = generateVersion()
+      const { version, builtAt, environment } = metadata
+      return { define: {
+        'import.meta.env.BUILD_VERSION': JSON.stringify(version),
+        'import.meta.env.BUILD_TIMESTAMP': JSON.stringify(builtAt),
+        'import.meta.env.BUILD_ENVIRONMENT': JSON.stringify(environment),
+      } }
+    },
+    generateBundle() {
+      this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify(metadata, null, 2) + '\n' })
+    },
+  }
+}
+
 export default defineConfig({
   plugins: [
     react(),
+    buildIdentity(),
     {
       name: 'verify-production-environment',
       apply: 'build',
@@ -20,7 +43,7 @@ export default defineConfig({
 
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, 'src'),
+      '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
   },
 

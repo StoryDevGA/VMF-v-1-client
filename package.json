@@ -5,7 +5,6 @@
   "type": "module",
   "scripts": {
     "dev": "vite --mode development",
-    "prebuild": "node scripts/generate-version.mjs",
     "build": "node scripts/vite-build.mjs",
     "build:dev": "node scripts/build-release.mjs dev",
     "build:staging": "node scripts/build-release.mjs staging",

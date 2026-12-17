@@ -98,8 +98,13 @@ export function readUnderstandingBasis(catalogue, sectionResponse, sectionKey, c
     || native.sectionDetail.lineage?.runtimePath !== section.runtimePath
     || ![section.sectionKey, section.nativeKey].includes(native.sectionDetail.lineage?.sectionKey)) return null
   const detail = native.sectionDetail
-  const unlocked = isDiscoveryAcceptanceUnlocked(catalogue.renderer)
-    && ['DRAFT', 'READY', 'IN_REVIEW'].includes(catalogue.renderer.lifecycle?.stage)
+  const { lifecycle, readiness } = catalogue.renderer
+  // A submitted signal takes precedence even while the other projections catch up.
+  const inReview = readiness?.submittedForReview === true ||
+    [lifecycle?.stage, readiness?.state, lifecycle?.executionStatus, runtime.executionStatus]
+      .some(value => ['IN_REVIEW', 'WAITING_APPROVAL'].includes(text(value).toUpperCase().replace(/[ -]+/g, '_')))
+  const unlocked = !inReview && isDiscoveryAcceptanceUnlocked(catalogue.renderer)
+    && ['DRAFT', 'READY'].includes(lifecycle?.stage)
   const editable = canUpdate === true && section.editable === true && unlocked
   const generated = detail.generated, accepted = detail.accepted
   const generatedReady = Boolean(understandingContent(generated).trim() && text(generated?.generatedAt)
@@ -130,7 +135,7 @@ export function readUnderstandingBasis(catalogue, sectionResponse, sectionKey, c
       return 'Generate this section before regenerating it.'
     return ''
   }
-  return { ...catalogue, section, detail, generated, accepted, acceptedCurrent, editable, acceptanceReason, actionReason,
+  return { ...catalogue, section, detail, generated, accepted, acceptedCurrent, editable, inReview, acceptanceReason, actionReason,
     expectedUpdatedAt: runtime.updatedAt,
     signature: JSON.stringify([runtime.id, runtime.stateVersion, runtime.updatedAt, section.sectionKey, section.runtimePath, canUpdate,
       unlocked, section.control, section.dataType, section.allowedOperations, detail.input, generated, accepted, detail.state, detail.dependencies, detail.intelligence, catalogue.renderer.actions, section.generationEligibility]) }

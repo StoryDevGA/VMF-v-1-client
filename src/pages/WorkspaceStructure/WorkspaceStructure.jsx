@@ -86,6 +86,8 @@ export function ScopedStructure({ scope, session, canUpdate, search, setSearch, 
   const [pending, setPending] = useState(null), [busy, setBusy] = useState(false), [blocked, setBlocked] = useState(false)
   const [message, setMessage] = useState(''), [compare, setCompare] = useState(false), [guidance, setGuidance] = useState(false)
   const [draft, setDraft] = useState(null), [leave, setLeave] = useState(null)
+  // Invalidate an open confirmation even if the same revision is later reopened.
+  if (pending && (!basis?.editable || pending.signature !== basis.signature)) setPending(null)
   const savedContext = basis ? sectionContextText(basis.section, basis.detail.input) : null
   const contextDirty = Boolean(draft && (!basis || draft.value !== draft.savedInput || draft.value !== savedContext))
   const dirty = contextDirty || Boolean(files?.documents.length)
@@ -291,10 +293,11 @@ export function ScopedStructure({ scope, session, canUpdate, search, setSearch, 
                 value={draft?.sectionKey === requestedKey ? draft.value : savedContext}
                 readOnly={!basis.editable || !basis.section.allowedOperations?.includes('WRITE') || busy || Boolean(pending)} helperText={dirty ? 'Unsaved changes' : 'Saved context'}
                 onChange={event => setDraft(previous => previous ? { ...previous, value: event.target.value } : { sectionKey: requestedKey, savedInput: savedContext, signature: basis.signature, value: event.target.value })} />
-              <ButtonGroup><Button size="sm" disabled={Boolean(reason('SAVE_CONTEXT'))} title={reason('SAVE_CONTEXT')} onClick={() => setPending({ kind: 'SAVE_CONTEXT', signature: basis.signature, text: draft.value, value: sectionContextValue(section, detail.input, draft.value) })}>Save changes</Button>
-                <Button size="sm" variant="ghost" disabled={!dirty || busy} title="Discard unsaved context and staged files." onClick={discard}>Discard changes</Button></ButtonGroup><p>{reason('SAVE_CONTEXT')}</p>
+              {basis.inReview && <p role="status">This version is in review. Editing and saving are unavailable until an authorised withdrawal or reopening.</p>}
+              <ButtonGroup>{!basis.inReview && <Button size="sm" disabled={Boolean(reason('SAVE_CONTEXT'))} title={reason('SAVE_CONTEXT')} onClick={() => setPending({ kind: 'SAVE_CONTEXT', signature: basis.signature, text: draft.value, value: sectionContextValue(section, detail.input, draft.value) })}>Save changes</Button>}
+                <Button size="sm" variant="ghost" disabled={!dirty || busy} title="Discard unsaved context and staged files." onClick={discard}>Discard changes</Button></ButtonGroup>{!basis.inReview && <p>{reason('SAVE_CONTEXT')}</p>}
             </> : <><div className="workspace-structure__content">{printable(detail?.input)}</div><p>This context format is available for inspection only.</p></>}
-            <p>Changing saved context archives this section's generated and accepted Understanding and resets readiness. Inspect the resulting section before generating again.</p>
+            {!basis?.inReview && <p>Changing saved context archives this section's generated and accepted Understanding and resets readiness. Inspect the resulting section before generating again.</p>}
             <section className="workspace-structure__supporting-files" aria-label="Section supporting files"><h3>Section evidence</h3>
               <p>Extraction appends pending section evidence. It does not accept evidence, generate Understanding or replace the current accepted Understanding.</p>
               <div className="workspace-structure__file-picker">

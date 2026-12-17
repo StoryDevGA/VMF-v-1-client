@@ -37,7 +37,7 @@ function validateTree(directory, accept, root = directory) {
 }
 
 function checkProductionInputs(root) {
-  // The version generator writes into public before Vite clears dist.
+  // Verify both input and output directories before Vite clears dist.
   const entries = readdirSync(root)
   for (const name of ['public', 'dist']) {
     if (!entries.includes(name)) continue

@@ -34,15 +34,21 @@ export function Footer({
     let isMounted = true
 
     async function loadVersion() {
-      if (typeof fetch !== 'function') return
+      // A published version file may be newer or older than this running client.
+      const identity = import.meta.env.BUILD_TIMESTAMP && {
+        version: import.meta.env.BUILD_VERSION,
+        builtAt: import.meta.env.BUILD_TIMESTAMP,
+        environment: import.meta.env.BUILD_ENVIRONMENT,
+      }
+      if (!identity && typeof fetch !== 'function') return
 
       try {
-        const response = await fetch('/version.json', { cache: 'no-store' })
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`)
+        let data = identity
+        if (!data) {
+          const response = await fetch('/version.json', { cache: 'no-store' })
+          if (!response.ok) throw new Error('Version unavailable')
+          data = await response.json()
         }
-
-        const data = await response.json()
         const baseVersion = typeof data?.version === 'string' ? data.version : null
         const builtAt = formatBuiltAtLocal(data?.builtAt)
         const environment = typeof data?.environment === 'string' ? data.environment : null

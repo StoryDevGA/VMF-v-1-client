@@ -72,7 +72,7 @@ test('production rejects a public file even if its name resembles a generated as
 })
 
 for (const name of ['public', 'dist']) {
-  test('production checks ' + name + ' before prebuild', t => {
+  test('production checks ' + name + ' before build', t => {
     const f = productionFixture(t)
     const path = join(f.rootDir, name)
     rmSync(path, { recursive: true })
@@ -190,6 +190,9 @@ test('production removes Runtime Control fixtures even with mock opt-in', async 
   })
   const outputs = [result].flat().flatMap(bundle => bundle.output)
   const chunks = outputs.filter(file => file.type === 'chunk')
+  const metadata = JSON.parse(outputs.find(file => file.fileName === 'version.json').source)
+  assert.ok(metadata.builtAt && metadata.environment && metadata.version)
+  assert.ok(chunks.some(file => file.code.includes(metadata.builtAt)), 'Bundle must identify its own build')
   assert.ok(chunks.some(file => Object.keys(file.modules).some(id => id.endsWith('/runtimeControlApi.js'))))
   const markers = [
     '__RUNTIME_CONTROL_API_MOCK__', 'ui-contract-vmf-ui-contract-v1', 'path-vmf-id',

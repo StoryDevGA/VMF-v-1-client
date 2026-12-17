@@ -399,6 +399,55 @@ describe('Modern saved Context', () => {
     expect(setSearch.mock.calls[0][0].get('section')).toBe('strategic-objectives')
     expect(calls.mutate).not.toHaveBeenCalled()
   })
+  it.each([
+    ['lifecycle', 'stage', 'IN_REVIEW'],
+    ['readiness', 'state', 'IN_REVIEW'],
+    ['readiness', 'submittedForReview', true],
+    ['lifecycle', 'executionStatus', 'WAITING_APPROVAL'],
+    ['runtimeInstance', 'executionStatus', 'WAITING_APPROVAL'],
+  ])('protects submitted context when %s.%s signals review', (group, key, value) => {
+    const f = fixture()
+    f.renderer[group] = { ...f.renderer[group], [key]: value }
+    context(f)
+    expect(screen.getByRole('textbox')).toHaveAttribute('readonly')
+    expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull()
+    expect(screen.getByText(/This version is in review/)).toBeInTheDocument()
+    expect(calls.mutate).not.toHaveBeenCalled()
+  })
+
+  it('retires an open save confirmation on review without submitting or losing local text', async () => {
+    const f = fixture()
+    const view = context(f)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Local only' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(screen.getByRole('button', { name: 'Confirm context save' })).toBeEnabled()
+    for (const stage of ['IN_REVIEW', 'DRAFT']) {
+      f.renderer.lifecycle.stage = stage
+      view.rerender(<MemoryRouter><ScopedStructure scope={scope} session={getSessionRevision()} canUpdate search={new URLSearchParams('sectionView=context')} setSearch={vi.fn()} /></MemoryRouter>)
+      expect(screen.queryByRole('button', { name: 'Confirm context save' })).toBeNull()
+      expect(screen.getByRole('textbox')).toHaveValue('Local only')
+      expect(screen.getByRole('textbox').readOnly).toBe(stage === 'IN_REVIEW')
+    }
+    expect(calls.mutate).not.toHaveBeenCalled()
+  })
+
+  it('does not revive confirmation when review begins during a section refresh', async () => {
+    const f = fixture()
+    const view = context(f)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Local only' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(screen.getByRole('button', { name: 'Confirm context save' })).toBeEnabled()
+    for (const isFetching of [true, false]) {
+      f.renderer.lifecycle.stage = isFetching ? 'IN_REVIEW' : 'DRAFT'
+      calls.section.mockReturnValue({ data: f.detail, isFetching })
+      view.rerender(<MemoryRouter><ScopedStructure scope={scope} session={getSessionRevision()} canUpdate search={new URLSearchParams('sectionView=context')} setSearch={vi.fn()} /></MemoryRouter>)
+      expect(screen.queryByRole('button', { name: 'Confirm context save' })).toBeNull()
+    }
+    expect(screen.getByRole('textbox')).toHaveValue('Local only')
+    expect(screen.getByRole('textbox').readOnly).toBe(false)
+    expect(calls.mutate).not.toHaveBeenCalled()
+  })
+
   it('sends only exact WRITE fields and verifies persisted input with native lineage', async () => {
     const f = fixture(); context(f)
     await userEvent.type(screen.getByRole('textbox'), 'Synthetic saved context')

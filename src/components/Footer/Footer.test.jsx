@@ -14,6 +14,7 @@ const RouterWrapper = ({ children }) => <BrowserRouter>{children}</BrowserRouter
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
 })
 
 describe('Footer Component', () => {
@@ -80,6 +81,19 @@ describe('Footer Component', () => {
   })
 
   describe('Version Metadata', () => {
+    it('uses the running build identity even when a stale version file is available', () => {
+      vi.stubEnv('BUILD_VERSION', '2.4.0')
+      vi.stubEnv('BUILD_ENVIRONMENT', 'dev')
+      vi.stubEnv('BUILD_TIMESTAMP', '2026-12-17T15:08:46Z')
+      const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true, json: async () => ({ version: '1.0.0', builtAt: '2026-12-14T16:16:52Z' }),
+      })
+      render(<RouterWrapper><Footer /></RouterWrapper>)
+      const expected = format(new Date('2026-12-17T15:08:46Z'), 'yyyy-MM-dd HH:mm')
+      expect(screen.getByText(/v2\.4\.0/)).toHaveTextContent(expected)
+      expect(fetch).not.toHaveBeenCalled()
+    })
+
     it('should render version from version.json when available', async () => {
       const builtAtIso = '2026-02-10T11:52:26.009Z'
       const builtAtDate = new Date(builtAtIso)
