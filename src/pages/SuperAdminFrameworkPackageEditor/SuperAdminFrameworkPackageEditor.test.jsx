@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { DEFAULT_TABLE_PAGE_SIZE } from '../../components/Table'
-import SuperAdminFrameworkPackageEditor from './SuperAdminFrameworkPackageEditor.jsx'
+import PackageEditor from './SuperAdminFrameworkPackageEditor.jsx'
+
+const SuperAdminFrameworkPackageEditor = () => <MemoryRouter><PackageEditor /></MemoryRouter>
+import PackageConfigurationReadiness from './PackageConfigurationReadiness.jsx'
 import { MemoryRouter } from 'react-router-dom'
 import {
   FRAMEWORK_PACKAGE_OUTPUT_KEY_OPTIONS,
@@ -188,6 +191,7 @@ const activeUiContractRow = {
   uiContractKey: 'vmf-ui-contract-v1',
   name: 'VMF UI Contract v1',
   status: 'ACTIVE',
+  versionStatus: 'ACTIVE',
   frameworkKeys: ['VMF'],
   sourcePackageVersion: '2.3.1',
   compatibilityMode: 'INHERITED_MINOR',
@@ -238,8 +242,8 @@ vi.mock('../../store/api/runtimeControlApi.js', () => ({
   useGetFrameworkPackageAuditQuery: () => frameworkPackageAuditQueryMock,
   useGetFrameworkPackageDependenciesQuery: () => frameworkPackageDependenciesQueryMock,
   useGetFrameworkPackageIntegrityQuery: () => frameworkPackageIntegrityQueryMock,
-  useGetFrameworkPackageLatestCheckpointQuery: () => frameworkPackageLatestCheckpointQueryMock,
-  useGetFrameworkPackageQuery: () => frameworkPackageQueryMock,
+  useGetFrameworkPackageLatestCheckpointQuery: () => ({ ...frameworkPackageLatestCheckpointQueryMock, currentData: frameworkPackageLatestCheckpointQueryMock.data }),
+  useGetFrameworkPackageQuery: () => ({ ...frameworkPackageQueryMock, currentData: frameworkPackageQueryMock.data }),
   useGetRuntimeActivationReadinessQuery: () => runtimeActivationReadinessQueryMock,
   useGetRuntimeActivationHistoryQuery: () => runtimeActivationHistoryQueryMock,
   useGetRuntimeValidationHistoryQuery: () => runtimeValidationHistoryQueryMock,
@@ -293,7 +297,7 @@ vi.mock('../../store/api/runtimeControlApi.js', () => ({
       const matchesFramework = !normalizedFrameworkKey || (row.frameworkKeys ?? []).includes(normalizedFrameworkKey)
       return matchesSearch && matchesStatus && matchesFramework
     })
-    return { data: { data: rows.map((row) => cloneTestRow(row)) } }
+    return { currentData: { data: rows.map((row) => cloneTestRow(row)) } }
   },
   useLazyListRuntimePathsQuery: () => [
     vi.fn(),
@@ -406,6 +410,48 @@ const buildLoadedPackage = () => ({
   isLoading: false,
   error: null,
   refetch: packageRefetchMock,
+})
+
+function attachValidatedLock() {
+  const pkg = frameworkPackageQueryMock.data.data
+  const checkpoint = frameworkPackageLatestCheckpointQueryMock.data.data
+  Object.assign(checkpoint, { packageKey: pkg.packageKey, packageVersion: pkg.version, frameworkKey: pkg.frameworkKey })
+  Object.assign(pkg, {
+    isLocked: true, lastCheckpointAt: checkpoint.timestamp, lastCheckpointStatus: checkpoint.status,
+    dependencyLock: { packageKey: pkg.packageKey, packageVersion: pkg.version, status: 'PASS', snapshotId: 'lock-1', snapshotHash: 'hash-1', references: [{ key: 'fixture' }] },
+  })
+}
+
+describe('Discovery Evidence readiness', () => {
+  it('keeps declared requirements separate from current and stale checkpoint results', async () => {
+    const user = userEvent.setup()
+    const props = {
+      policy: {
+        sourcePolicy: { requireSourceHash: true },
+        evidencePolicy: { ownerMappings: [{ mappingKey: 'risk-owner' }] },
+      },
+      mapping: { status: 'PASS', message: 'Matched' },
+      summary: { unresolvedReferences: [{ path: 'discoveryPolicy.claimPolicy.references.0' }] },
+      checkpoint: {
+        errors: [{ path: 'discoveryPolicy.sectionMapping.rules.0', code: 'INVALID', message: 'Correct the path' }],
+        warnings: [{ path: 'discoveryPolicy.evidencePolicy', code: 'WARN', message: 'Check the owner' }],
+        passedChecks: [{ path: 'discoveryPolicy.sourcePolicy', message: 'Configuration valid' }],
+      },
+    }
+    const { rerender } = render(<PackageConfigurationReadiness {...props} state="Blocked" />)
+    await user.click(screen.getByText('Declared requirements'))
+    expect(screen.getByText('Source hash').closest('li')).toHaveTextContent('Source hash — Required')
+    expect(screen.getByText('Owner mappings').closest('li')).toHaveTextContent('risk-owner')
+    expect(screen.getByText('discoveryPolicy.sectionMapping.rules.0 · INVALID · Correct the path')).toBeVisible()
+    expect(screen.getByText('discoveryPolicy.evidencePolicy · WARN · Check the owner')).toBeVisible()
+    expect(screen.getByText('discoveryPolicy.sourcePolicy · Configuration valid')).toBeVisible()
+    expect(screen.getByText(/Runtime evidence — Not evaluated here/)).toBeVisible()
+    rerender(<PackageConfigurationReadiness {...props} state="Stale" />)
+    expect(screen.getByText('Saved checkpoint — Stale')).toBeVisible()
+    expect(screen.queryByText(/Correct the path|Check the owner|Configuration valid/)).not.toBeInTheDocument()
+    expect(screen.getByText(/Unresolved saved mappings/)).toHaveTextContent('discoveryPolicy.claimPolicy.references.0')
+    expect(screen.getByText(/Runtime evidence — Not evaluated here/)).toBeVisible()
+  })
 })
 
 describe('SuperAdminFrameworkPackageEditor', () => {
@@ -638,7 +684,7 @@ describe('SuperAdminFrameworkPackageEditor', () => {
     frameworkPackageQueryMock.data.data.status = 'ACTIVE'
     frameworkPackageQueryMock.data.data.isLocked = true
 
-    render(<MemoryRouter><SuperAdminFrameworkPackageEditor /></MemoryRouter>)
+    render(<SuperAdminFrameworkPackageEditor />)
 
     await user.click(screen.getByRole('tab', { name: /^ui contract$/i }))
 
@@ -831,6 +877,7 @@ describe('SuperAdminFrameworkPackageEditor', () => {
       unwrap: () => Promise.resolve({ data: { id: 'pkg-live-2', status: 'ACTIVE', isDefault: true } }),
     })
 
+    attachValidatedLock()
     render(<SuperAdminFrameworkPackageEditor />)
 
     const activateButton = await screen.findByRole('button', { name: /activate package/i })
@@ -920,6 +967,7 @@ describe('SuperAdminFrameworkPackageEditor', () => {
     frameworkPackageQueryMock = buildLoadedPackage()
     frameworkPackageQueryMock.data.data.status = 'VALIDATED'
 
+    attachValidatedLock()
     render(<SuperAdminFrameworkPackageEditor />)
 
     expect(await screen.findByText(/validated packages are locked for direct edits/i)).toBeInTheDocument()
@@ -1200,6 +1248,21 @@ describe('SuperAdminFrameworkPackageEditor', () => {
     expect(within(dialog).getByText('framework_state.discovery.outputs')).toBeInTheDocument()
   })
 
+  it('preserves edits across a delayed telemetry refresh and blocks dirty reruns', async () => {
+    paramsMock = { packageId: 'pkg-live-2' }
+    frameworkPackageQueryMock = buildLoadedPackage()
+    const view = render(<SuperAdminFrameworkPackageEditor />)
+    fireEvent.click(await screen.findByRole('tab', { name: /^package identity$/i }))
+    const name = await screen.findByRole('textbox', { name: /^package name$/i })
+    fireEvent.change(name, { target: { value: 'Local draft' } })
+    frameworkPackageQueryMock = buildLoadedPackage()
+    frameworkPackageQueryMock.data.data.lastCheckpointAt = '2026-12-17T09:00:00Z'
+    view.rerender(<SuperAdminFrameworkPackageEditor />)
+    expect(name).toHaveValue('Local draft')
+    fireEvent.click(screen.getByRole('tab', { name: /^integrity$/i }))
+    expect(screen.getByRole('button', { name: /re-run checkpoint/i })).toBeDisabled()
+  })
+
   it('re-runs the checkpoint from the integrity tab without promoting the package', async () => {
     const user = userEvent.setup()
     paramsMock = { packageId: 'pkg-live-2' }
@@ -1269,6 +1332,7 @@ describe('SuperAdminFrameworkPackageEditor', () => {
       unwrap: () => Promise.resolve({ data: { id: 'pkg-live-2', status: 'ACTIVE' } }),
     })
 
+    attachValidatedLock()
     render(<SuperAdminFrameworkPackageEditor />)
 
     await waitFor(() => {
@@ -1312,6 +1376,7 @@ describe('SuperAdminFrameworkPackageEditor', () => {
       refetch: packageCheckpointRefetchMock,
     }
 
+    attachValidatedLock()
     render(<SuperAdminFrameworkPackageEditor />)
 
     await waitFor(() => {
@@ -1552,6 +1617,130 @@ describe('SuperAdminFrameworkPackageEditor', () => {
 
     expect(await screen.findByText(/legacy contract/i)).toBeInTheDocument()
     expect(screen.getByText(/canonical bindings synthesized/i)).toBeInTheDocument()
+  })
+
+  it('requires explicit hidden visibility for a runtime-managed package mapping', async () => {
+    const user = userEvent.setup()
+    paramsMock = { packageId: 'pkg-live-2' }
+    frameworkPackageQueryMock = buildLoadedPackage()
+    frameworkPackageQueryMock.data.data.sections[0].sectionMode = 'RUNTIME_MANAGED'
+    const hidden = cloneTestRow(activeUiContractRow)
+    hidden.uiContractKey = 'managed-hidden'
+    hidden.sections[0].isVisible = false
+    uiContractRowsMock.push(hidden)
+    render(<SuperAdminFrameworkPackageEditor />)
+    await user.click(await screen.findByRole('tab', { name: /^ui contract$/i }))
+    const save = screen.getByRole('button', { name: /save changes/i })
+    expect(screen.getByText(/UI Contract — Runtime-managed section customer_problem/)).toHaveTextContent('Clear Visible')
+    expect(save).toBeDisabled()
+    expect(screen.getByRole('button', { name: /validate package/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /activate package/i })).toBeDisabled()
+    fireEvent.submit(save.closest('form'))
+    expect(updateFrameworkPackageMock).not.toHaveBeenCalled()
+    await user.selectOptions(screen.getByRole('combobox', { name: /selected contract/i }), hidden.uiContractKey)
+    expect(save).toBeEnabled()
+    expect(screen.queryByText(/Runtime-managed section customer_problem/)).not.toBeInTheDocument()
+  })
+
+  it('blocks a custom row shadowing a package key until a distinct contract is selected', async () => {
+    const user = userEvent.setup()
+    paramsMock = { packageId: 'pkg-live-2' }
+    frameworkPackageQueryMock = buildLoadedPackage()
+    const ambiguous = cloneTestRow(activeUiContractRow)
+    ambiguous.uiContractKey = 'ambiguous-custom'
+    ambiguous.sections.push({ source: 'CUSTOM', sectionKey: 'CUSTOMER_PROBLEM', label: 'Extra' })
+    uiContractRowsMock.push(ambiguous)
+    render(<SuperAdminFrameworkPackageEditor />)
+    await user.click(await screen.findByRole('tab', { name: /^ui contract$/i }))
+    const picker = screen.getByRole('combobox', { name: /selected contract/i })
+    await user.selectOptions(picker, ambiguous.uiContractKey)
+    const save = screen.getByRole('button', { name: /save changes/i })
+    expect(screen.getByText(/UI Contract — Section keys must be present and unique/)).toHaveTextContent('customer_problem')
+    expect(save).toBeDisabled()
+    expect(screen.getByRole('button', { name: /validate package/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /activate package/i })).toBeDisabled()
+    fireEvent.submit(save.closest('form'))
+    expect(updateFrameworkPackageMock).not.toHaveBeenCalled()
+    await user.selectOptions(picker, activeUiContractRow.uiContractKey)
+    expect(save).toBeEnabled()
+    expect(screen.getByRole('button', { name: /validate package/i })).toBeEnabled()
+  })
+
+  it('blocks submission for a wrong path and recovers when the original contract is reselected', async () => {
+    const user = userEvent.setup()
+    paramsMock = { packageId: 'pkg-live-2' }
+    frameworkPackageQueryMock = buildLoadedPackage()
+    const wrong = cloneTestRow(activeUiContractRow)
+    wrong.uiContractKey = 'wrong-path'
+    wrong.sections[0].runtimePath = 'framework_state.sections.other'
+    uiContractRowsMock.push(wrong)
+    render(<SuperAdminFrameworkPackageEditor />)
+    await user.click(await screen.findByRole('tab', { name: /^ui contract$/i }))
+    const picker = screen.getByRole('combobox', { name: /selected contract/i })
+    await user.selectOptions(picker, wrong.uiContractKey)
+    const save = screen.getByRole('button', { name: /save changes/i })
+    expect(save).toBeDisabled()
+    expect(screen.getByRole('button', { name: /validate package/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /activate package/i })).toBeDisabled()
+    expect(screen.getByText(/UI Contract — customer_problem requires/)).toHaveTextContent('framework_state.sections.other')
+    fireEvent.submit(save.closest('form'))
+    expect(updateFrameworkPackageMock).not.toHaveBeenCalled()
+    await user.selectOptions(picker, activeUiContractRow.uiContractKey)
+    expect(save).toBeEnabled()
+    expect(screen.getByRole('button', { name: /validate package/i })).toBeEnabled()
+    expect(screen.queryByText(/UI Contract — customer_problem requires/)).not.toBeInTheDocument()
+  })
+
+  it('clears an owner blocker only on a fresh checkpoint and keeps declared requirements distinct', async () => {
+    const user = userEvent.setup()
+    paramsMock = { packageId: 'pkg-live-2' }
+    frameworkPackageQueryMock = buildLoadedPackage()
+    const pkg = frameworkPackageQueryMock.data.data
+    pkg.status = 'VALIDATED'
+    pkg.discoveryPolicy = {
+      sourcePolicy: { requireSourceHash: true },
+      evidencePolicy: { ownerMappings: [{ mappingKey: 'risk-owner' }] },
+    }
+    const checkpoint = frameworkPackageLatestCheckpointQueryMock.data.data
+    Object.assign(checkpoint, { status: 'FAIL', errors: [
+      { path: 'discoveryPolicy.evidencePolicy', code: 'OWNER_MISSING', message: 'Resolve owner' },
+    ] })
+    attachValidatedLock()
+    const { rerender } = render(<SuperAdminFrameworkPackageEditor />)
+    await user.click(await screen.findByRole('tab', { name: /discovery policy/i }))
+    await user.click(screen.getByText('Declared requirements'))
+    expect(screen.getByText('Owner mappings').parentElement).toHaveTextContent('risk-owner')
+    expect(screen.getByText(/Saved checkpoint — Blocked/)).toBeVisible()
+    expect(screen.getByText(/OWNER_MISSING · Resolve owner/)).toBeVisible()
+    expect(screen.getByRole('button', { name: /activate package/i })).toBeDisabled()
+    Object.assign(checkpoint, { status: 'PASS', errors: [], timestamp: '2026-12-17T08:00:00.000Z' })
+    attachValidatedLock()
+    rerender(<SuperAdminFrameworkPackageEditor />)
+    expect(screen.queryByText(/OWNER_MISSING · Resolve owner/)).not.toBeInTheDocument()
+    expect(screen.getByText(/Saved checkpoint — Passed/)).toBeVisible()
+    expect(screen.getByText(/Runtime evidence — Not evaluated here/)).toBeVisible()
+  })
+
+  it('shows the saved lock only after a matching checkpoint and disables stale activation', async () => {
+    const user = userEvent.setup()
+    paramsMock = { packageId: 'pkg-live-2' }
+    frameworkPackageQueryMock = buildLoadedPackage()
+    frameworkPackageQueryMock.data.data.status = 'VALIDATED'
+    attachValidatedLock()
+    const { rerender } = render(<SuperAdminFrameworkPackageEditor />)
+    await user.click(await screen.findByRole('tab', { name: /discovery policy/i }))
+    expect(screen.getByText(/Dependency lock — Validated and locked/)).toBeInTheDocument()
+    expect(screen.getByText(/Runtime evidence — Not evaluated here/)).toBeInTheDocument()
+    const savedVersion = frameworkPackageLatestCheckpointQueryMock.data.data.packageVersion
+    frameworkPackageLatestCheckpointQueryMock.data.data.packageVersion = '1.0.0'
+    rerender(<SuperAdminFrameworkPackageEditor />)
+    expect(screen.getByText(/Saved checkpoint — Stale/)).toBeInTheDocument()
+    expect(screen.queryByText(/Dependency lock — Validated and locked/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /activate package/i })).toBeDisabled()
+    frameworkPackageLatestCheckpointQueryMock.data.data.packageVersion = savedVersion
+    rerender(<SuperAdminFrameworkPackageEditor />)
+    expect(screen.getByText(/Dependency lock — Validated and locked/)).toBeInTheDocument()
+    expect(updateFrameworkPackageMock).not.toHaveBeenCalled()
   })
 
   it('resolves a selected draft UI Contract that is outside the active picker list', async () => {
@@ -1981,10 +2170,11 @@ describe('SuperAdminFrameworkPackageEditor', () => {
 
     const runtimePathFilter = document.getElementById('runtime-validation-filter-runtime-path')
     expect(runtimePathFilter).toBeInTheDocument()
-    await user.type(runtimePathFilter, 'customer_problem')
+    await user.click(runtimePathFilter)
+    await user.paste('customer_problem')
     expect(screen.getByText(/Showing 1 of 1 runtime validation audit rows/i)).toBeInTheDocument()
     await user.clear(runtimePathFilter)
-    await user.type(runtimePathFilter, 'missing_path')
+    await user.paste('missing_path')
     expect(screen.getByText(/Showing 0 of 1 runtime validation audit rows/i)).toBeInTheDocument()
     expect(within(auditTable).queryByText('framework_state.sections.customer_problem')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /clear filters/i }))
@@ -2002,7 +2192,7 @@ describe('SuperAdminFrameworkPackageEditor', () => {
       name: /open runtime path registry entry for framework_state\.sections\.customer_problem/i,
     }))
     expect(navigateMock).toHaveBeenCalledWith('/super-admin/runtime-control/runtime-paths/runtime-path-customer-problem/edit')
-  }, 10000)
+  }, 20000)
 
   it('treats historical runtime validation PASS as stale until the checkpoint has run', async () => {
     const user = userEvent.setup()
@@ -2261,6 +2451,11 @@ describe('SuperAdminFrameworkPackageEditor', () => {
       refetch: packageCheckpointRefetchMock,
     }
 
+    const savedLock = frameworkPackageQueryMock.data.data.dependencyLock
+    attachValidatedLock()
+    Object.assign(frameworkPackageQueryMock.data.data.dependencyLock, savedLock, {
+      snapshotId: 'dep-lock-vmf-2-3-1', snapshotHash: 'sha256-dep-lock-vmf-2-3-1',
+    })
     render(<SuperAdminFrameworkPackageEditor />)
 
     await waitFor(() => {

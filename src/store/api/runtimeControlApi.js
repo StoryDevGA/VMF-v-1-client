@@ -131,7 +131,7 @@ const isRuntimeControlMockMode = () => {
   const mockModeAllowed = import.meta.env.MODE === 'test'
     || import.meta.env.VITE_RUNTIME_CONTROL_ALLOW_MOCK === 'true'
 
-  return mockModeAllowed && globalThis.__RUNTIME_CONTROL_API_MOCK__ === true
+  return !import.meta.env.PROD && mockModeAllowed && globalThis.__RUNTIME_CONTROL_API_MOCK__ === true
 }
 
 // Display rebinding requires persisted compatibility evidence; mock mode cannot certify it.
@@ -313,6 +313,26 @@ const buildMeta = ({ page, pageSize, total, filters = {} }) => ({
   filters,
 })
 
+// Editor validation needs the complete catalogue. Never return a partial page on error.
+export async function readEditorCatalogue(readPage) {
+  const first = await readPage(1)
+  if (first.error) return first
+  const { meta, data } = first.data
+  const invalid = () => buildConflictError('Catalogue changed while loading. Reload the editor.')
+  if (!Number.isInteger(meta?.totalPages) || !Array.isArray(data)) return invalid()
+  const rows = [...data]
+  for (let page = 2; page <= meta.totalPages; page++) {
+    const result = await readPage(page)
+    if (result.error) return result
+    const next = result.data
+    if (next?.meta?.page !== page || next.meta.total !== meta.total ||
+        next.meta.totalPages !== meta.totalPages || !Array.isArray(next.data)) return invalid()
+    rows.push(...next.data)
+  }
+  if (rows.length !== meta.total || new Set(rows.map(row => row.id)).size !== rows.length) return invalid()
+  return { data: { data: rows, meta: { ...meta, page: 1, totalPages: 1, pageSize: rows.length } } }
+}
+
 const buildListResponse = ({ rows, page, pageSize, filters }) => {
   const total = rows.length
   const meta = buildMeta({ page, pageSize, total, filters })
@@ -376,6 +396,17 @@ const buildValidationFailedError = (message, details = {}) => ({
   },
 })
 
+const editorLengthError = (payload, limits) => {
+  const details = {}
+  for (const [field, max, message] of limits) {
+    if (typeof payload[field] === 'string' && payload[field].trim().length > max) details[field] = message
+  }
+  if (!Object.keys(details).length) return null
+  const result = buildValidationFailedError('Please check the form for errors.', details)
+  result.error.data.error.requestId = globalThis.crypto.randomUUID()
+  return result
+}
+
 const buildNotFoundError = (message) => ({
   error: {
     status: 404,
@@ -383,6 +414,8 @@ const buildNotFoundError = (message) => ({
       error: {
         code: 'NOT_FOUND',
         message,
+        ...(['Framework package not found.', 'UI Contract was not found.'].includes(message)
+          ? { requestId: globalThis.crypto.randomUUID() } : {}),
       },
     },
   },
@@ -621,7 +654,7 @@ const buildInitialRuntimeControlState = () => ({
   runtimeDeployments: [],
 })
 
-let runtimeControlState = buildInitialRuntimeControlState()
+let runtimeControlState = import.meta.env.PROD ? null : buildInitialRuntimeControlState()
 
 export const __resetRuntimeControlApiStateForTests = () => {
   runtimeControlState = buildInitialRuntimeControlState()
@@ -2591,7 +2624,7 @@ const buildMockFrameworkPackageDependencyLock = (pkg, dependencies = buildMockFr
     ...(dependencies.workflowPolicies ?? []).map((row) => ({ ...row, collectionKey: 'WorkflowPolicy' })),
     ...(dependencies.uiContract ? [{ ...dependencies.uiContract, collectionKey: 'UIContract' }] : []),
   ]
-  const hasIssues = dependencyRows.some((row) => Array.isArray(row.issues) && row.issues.length > 0)
+  const hasIssues = pkg.discoveryPolicy !== undefined || dependencyRows.some((row) => Array.isArray(row.issues) && row.issues.length > 0)
 
   return {
     status: hasIssues ? 'FAIL' : 'PASS',
@@ -2670,6 +2703,35 @@ const buildMockFrameworkPackageDependencyGraph = (pkg, dependencies = buildMockF
   }
 }
 
+// The mock has no installed verifier. Keep proposals unresolved at their exact paths.
+const mockPolicyFindings = policy => {
+  if (!policy || discoveryPolicyInputError(policy)) return []
+  const groups = [
+    ['sourcePolicy', policy.sourcePolicy?.semanticExtraction, ['semanticExtraction.references']],
+    ['evidencePolicy', policy.evidencePolicy, ['acceptedObjectTypes', 'ownerMappings']],
+    ['advisoryInterpretation', policy.advisoryInterpretation?.enabled, ['lenses']],
+    ['claimPolicy', policy.claimPolicy, ['references']],
+    ['contradictionPolicy', policy.contradictionPolicy, ['workflowRelevanceRules']],
+    ['sectionMapping', policy.sectionMapping, ['rules']],
+    ['readinessPolicy', policy.readinessPolicy, ['requiredValidationResults', 'blockingContradictionRules', 'requiredAuthorizationDependencies', 'readinessEvaluations']],
+    ['postLockDiscoveryPolicy', policy.postLockDiscoveryPolicy?.enabled, ['references']],
+  ]
+  return groups.flatMap(([group, required, collections]) => {
+    const paths = collections.flatMap(collection => {
+      const rows = collection.split('.').reduce((value, key) => value?.[key], policy[group])
+      return Array.isArray(rows) ? rows.map((_, index) => group + '.' + collection + '.' + index) : []
+    })
+    if (!paths.length && required) paths.push(group)
+    return paths.map(path => ({
+      key: 'discoveryPolicy.' + path, field: 'discoveryPolicy.' + path,
+      group: 'Dependency Integrity', severity: 'FAIL',
+      message: path === group
+        ? `VMF Engineering: supply the authoritative capability, semantic owner and result contract for ${group}, with governing source/version and verified implementation binding.`
+        : 'Proposed mapping requires verification by VMF Engineering.',
+    }))
+  })
+}
+
 const buildMockFrameworkPackageCheckpoint = (pkg, { mode = 'FULL' } = {}) => {
   const checkpointPkg = {
     ...pkg,
@@ -2680,6 +2742,13 @@ const buildMockFrameworkPackageCheckpoint = (pkg, { mode = 'FULL' } = {}) => {
   const dependencies = buildMockFrameworkPackageDependencies(checkpointPkg)
   const dependencyLockPreview = buildMockFrameworkPackageDependencyLock(checkpointPkg, dependencies)
   const integrity = buildMockFrameworkPackageIntegrity(checkpointPkg)
+  if (pkg.discoveryPolicy !== undefined) {
+    integrity.checks.push(...mockPolicyFindings(pkg.discoveryPolicy))
+    if (!pkg.dependencyLock) integrity.checks.push({
+      key: 'dependencyLock.snapshot', field: 'dependencyLock', group: 'Dependency Integrity',
+      severity: 'WARN', message: 'Dependency lock snapshot is missing.',
+    })
+  }
   const checks = (integrity.checks ?? []).map((check) => {
     if (check.key === 'dependencyLock.snapshot' && check.severity === 'WARN' && dependencyLockPreview.status !== 'FAIL') {
       return {
@@ -3882,6 +3951,10 @@ export const runtimeControlApi = baseApi.injectEndpoints({
           )
         }
 
+        const lengthError = editorLengthError(payload, [
+          ['name', 160, 'Too big: expected string to have <=160 characters'],
+        ])
+        if (lengthError) return lengthError
         const existing = findUIContractById(uiContractId)
         if (!existing) return buildNotFoundError('UI Contract was not found.')
         if (Object.prototype.hasOwnProperty.call(payload, 'uiContractKey')) {
@@ -3894,10 +3967,16 @@ export const runtimeControlApi = baseApi.injectEndpoints({
         if (existing.isLocked || existing.isProtected) {
           return buildUIContractLockedConflictError(existing)
         }
-        const updateTimestamp = new Date().toISOString()
+        const { expectedUpdatedAt, ...changes } = payload
+        if (!expectedUpdatedAt || expectedUpdatedAt !== existing.updatedAt) {
+          return buildConflictError('This UI Contract has changed. Copy your edits and reload before saving.', {
+            reason: 'UI_CONTRACT_STALE',
+          })
+        }
+        const updateTimestamp = new Date(Math.max(Date.now(), Date.parse(expectedUpdatedAt) + 1)).toISOString()
         const next = cloneUIContract({
           ...existing,
-          ...payload,
+          ...changes,
           uiContractKey: existing.uiContractKey,
           ...buildUIContractResolutionFields(updateTimestamp),
           ...buildAuditFields(updateTimestamp),
@@ -3918,16 +3997,16 @@ export const runtimeControlApi = baseApi.injectEndpoints({
 
     listFrameworkPackages: build.query({
       queryFn: async (
-        { page = 1, pageSize = FRAMEWORK_PACKAGE_PAGE_SIZE, q = '', status = '', frameworkKey = '' } = {},
+        { allPages = false, page = 1, pageSize = FRAMEWORK_PACKAGE_PAGE_SIZE, q = '', status = '', frameworkKey = '' } = {},
         api,
         extraOptions,
         baseQuery,
       ) => {
         if (!isRuntimeControlMockMode()) {
-          return baseQuery(
+          const readPage = requestedPage => baseQuery(
             buildRuntimeControlListRequest({
               resourcePath: 'framework-packages',
-              page,
+              page: requestedPage,
               pageSize,
               q,
               status,
@@ -3937,6 +4016,7 @@ export const runtimeControlApi = baseApi.injectEndpoints({
             api,
             extraOptions,
           )
+          return allPages ? readEditorCatalogue(readPage) : readPage(page)
         }
 
         const normalizedPage = normalizePositiveInteger(page, 1)
@@ -3947,7 +4027,7 @@ export const runtimeControlApi = baseApi.injectEndpoints({
           data: buildListResponse({
             rows,
             page: normalizedPage,
-            pageSize: normalizedPageSize,
+            pageSize: allPages ? Math.max(1, rows.length) : normalizedPageSize,
             filters: {
               q: String(q ?? '').trim(),
               status: String(status ?? '').trim(),
@@ -4043,7 +4123,7 @@ export const runtimeControlApi = baseApi.injectEndpoints({
 
         const sourcePackage = findFrameworkPackageById(packageId)
         if (!sourcePackage) {
-          return buildNotFoundError('Framework package was not found.')
+          return buildNotFoundError('Framework package not found.')
         }
 
         const sourceStatus = String(sourcePackage.status ?? '').trim().toUpperCase()
@@ -4148,7 +4228,7 @@ export const runtimeControlApi = baseApi.injectEndpoints({
 
         const pkg = findFrameworkPackageById(packageId)
         if (!pkg) {
-          return buildNotFoundError('Framework package was not found.')
+          return buildNotFoundError('Framework package not found.')
         }
 
         return { data: buildEntityResponse(cloneFrameworkPackage(pkg)) }
@@ -4170,7 +4250,7 @@ export const runtimeControlApi = baseApi.injectEndpoints({
 
         const pkg = findFrameworkPackageById(packageId)
         if (!pkg) {
-          return buildNotFoundError('Framework package was not found.')
+          return buildNotFoundError('Framework package not found.')
         }
 
         return { data: buildEntityResponse(buildMockFrameworkPackageDependencies(pkg)) }
@@ -4192,7 +4272,7 @@ export const runtimeControlApi = baseApi.injectEndpoints({
 
         const pkg = findFrameworkPackageById(packageId)
         if (!pkg) {
-          return buildNotFoundError('Framework package was not found.')
+          return buildNotFoundError('Framework package not found.')
         }
 
         return { data: buildEntityResponse(buildMockFrameworkPackageDependencyGraph(pkg)) }
@@ -4214,7 +4294,7 @@ export const runtimeControlApi = baseApi.injectEndpoints({
 
         const pkg = findFrameworkPackageById(packageId)
         if (!pkg) {
-          return buildNotFoundError('Framework package was not found.')
+          return buildNotFoundError('Framework package not found.')
         }
 
         return {
@@ -4240,7 +4320,7 @@ export const runtimeControlApi = baseApi.injectEndpoints({
 
         const pkg = findFrameworkPackageById(packageId)
         if (!pkg) {
-          return buildNotFoundError('Framework package was not found.')
+          return buildNotFoundError('Framework package not found.')
         }
 
         return { data: buildEntityResponse(buildMockFrameworkPackageIntegrity(pkg)) }
@@ -4262,7 +4342,7 @@ export const runtimeControlApi = baseApi.injectEndpoints({
 
         const pkg = findFrameworkPackageById(packageId)
         if (!pkg) {
-          return buildNotFoundError('Framework package was not found.')
+          return buildNotFoundError('Framework package not found.')
         }
 
         // A status string without a full checkpoint result is treated as not-run.
@@ -4340,7 +4420,7 @@ export const runtimeControlApi = baseApi.injectEndpoints({
 
         const pkg = findFrameworkPackageById(packageId)
         if (!pkg) {
-          return buildNotFoundError('Framework package was not found.')
+          return buildNotFoundError('Framework package not found.')
         }
 
         const normalizedMode = String(mode || 'FULL').trim().toUpperCase()
@@ -4415,7 +4495,7 @@ export const runtimeControlApi = baseApi.injectEndpoints({
 
         const pkg = findFrameworkPackageById(packageId)
         if (!pkg) {
-          return buildNotFoundError('Framework package was not found.')
+          return buildNotFoundError('Framework package not found.')
         }
 
         return {
@@ -4447,7 +4527,7 @@ export const runtimeControlApi = baseApi.injectEndpoints({
 
         const pkg = findFrameworkPackageById(packageId)
         if (!pkg) {
-          return buildNotFoundError('Framework package was not found.')
+          return buildNotFoundError('Framework package not found.')
         }
 
         return {
@@ -4481,6 +4561,11 @@ export const runtimeControlApi = baseApi.injectEndpoints({
         }
 
         const runtimePayload = payload
+        const lengthError = editorLengthError(runtimePayload, [
+          ['frameworkName', 120, 'Framework name must be 120 characters or fewer'],
+          ['version', 50, 'Version must be 50 characters or fewer'],
+        ])
+        if (lengthError) return lengthError
         const deprecatedFieldError = validateMockDeprecatedFrameworkPackageFields(runtimePayload)
         if (deprecatedFieldError) {
           return deprecatedFieldError
@@ -4488,7 +4573,7 @@ export const runtimeControlApi = baseApi.injectEndpoints({
 
         const existingPackage = findFrameworkPackageById(packageId)
         if (!existingPackage) {
-          return buildNotFoundError('Framework package was not found.')
+          return buildNotFoundError('Framework package not found.')
         }
 
         const duplicatePackage = runtimeControlState.frameworkPackages.find(
@@ -4558,7 +4643,7 @@ export const runtimeControlApi = baseApi.injectEndpoints({
 
         const existingPackage = findFrameworkPackageById(packageId)
         if (!existingPackage) {
-          return buildNotFoundError('Framework package was not found.')
+          return buildNotFoundError('Framework package not found.')
         }
 
         if (String(existingPackage.status ?? '').trim().toUpperCase() !== FRAMEWORK_PACKAGE_STATUSES.ACTIVE) {
@@ -4666,7 +4751,7 @@ export const runtimeControlApi = baseApi.injectEndpoints({
 
         const existingPackage = findFrameworkPackageById(packageId)
         if (!existingPackage) {
-          return buildNotFoundError('Framework package was not found.')
+          return buildNotFoundError('Framework package not found.')
         }
 
         const checkpoint = buildMockFrameworkPackageCheckpoint(existingPackage, { mode: 'FULL' })
@@ -4736,7 +4821,7 @@ export const runtimeControlApi = baseApi.injectEndpoints({
 
         const existingPackage = findFrameworkPackageById(packageId)
         if (!existingPackage) {
-          return buildNotFoundError('Framework package was not found.')
+          return buildNotFoundError('Framework package not found.')
         }
 
         const packageStatusRequirement = buildMockFrameworkPackageActivationStatusRequirement(existingPackage)
@@ -4913,7 +4998,7 @@ export const runtimeControlApi = baseApi.injectEndpoints({
 
         const existingPackage = findFrameworkPackageById(packageId)
         if (!existingPackage) {
-          return buildNotFoundError('Framework package was not found.')
+          return buildNotFoundError('Framework package not found.')
         }
 
         return {
@@ -7585,16 +7670,16 @@ export const runtimeControlApi = baseApi.injectEndpoints({
 
     listWorkflowPolicies: build.query({
       queryFn: async (
-        { page = 1, pageSize = WORKFLOW_POLICY_PAGE_SIZE, q = '', status = '', frameworkKey = '', type = '' } = {},
+        { allPages = false, page = 1, pageSize = WORKFLOW_POLICY_PAGE_SIZE, q = '', status = '', frameworkKey = '', type = '' } = {},
         api,
         extraOptions,
         baseQuery,
       ) => {
         if (!isRuntimeControlMockMode()) {
-          return baseQuery(
+          const readPage = requestedPage => baseQuery(
             buildRuntimeControlListRequest({
               resourcePath: 'workflow-policies',
-              page,
+              page: requestedPage,
               pageSize,
               q,
               status,
@@ -7605,6 +7690,7 @@ export const runtimeControlApi = baseApi.injectEndpoints({
             api,
             extraOptions,
           )
+          return allPages ? readEditorCatalogue(readPage) : readPage(page)
         }
 
         const normalizedPage = normalizePositiveInteger(page, 1)
@@ -7615,7 +7701,7 @@ export const runtimeControlApi = baseApi.injectEndpoints({
           data: buildListResponse({
             rows,
             page: normalizedPage,
-            pageSize: normalizedPageSize,
+            pageSize: allPages ? Math.max(1, rows.length) : normalizedPageSize,
             filters: {
               q: String(q ?? '').trim(),
               status: String(status ?? '').trim(),

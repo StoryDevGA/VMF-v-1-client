@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Badge } from '../../components/Badge'
 import { Button } from '../../components/Button'
@@ -7,6 +7,7 @@ import { Dialog } from '../../components/Dialog'
 import { Fieldset } from '../../components/Fieldset'
 import { HorizontalScroll } from '../../components/HorizontalScroll'
 import { Input } from '../../components/Input'
+import EditorHelp from '../Help/EditorHelp'
 import { PageHeader, PageShell } from '../../components/PageShell'
 import { Select } from '../../components/Select'
 import { Spinner } from '../../components/Spinner'
@@ -30,9 +31,6 @@ import {
   FRAMEWORK_PACKAGE_STATUSES,
 } from '../SuperAdminFrameworkPackages/superAdminFrameworkPackages.constants.js'
 import {
-  WORKFLOW_POLICY_GOVERNED_ACTION_OPTIONS,
-} from '../SuperAdminWorkflowPolicies/superAdminWorkflowPolicies.constants.js'
-import {
   INITIAL_UI_CONTRACT_FORM,
   UI_CONTRACT_COMPATIBILITY_MODE_OPTIONS,
   UI_CONTRACT_FORM_ERROR_FIELDS,
@@ -43,6 +41,9 @@ import {
   buildDefaultSectionPresentation,
   buildSectionLabelFromKey,
   isCustomSectionPresentation,
+  normalizePackageSectionKey,
+  sectionIdentityIssue,
+  governedActionsFor,
   mapUIContractToForm,
   normalizeActionRows,
   normalizeLifecycleStageRows,
@@ -111,21 +112,8 @@ const renderTabLabel = (label, count = 0) => (
   </span>
 )
 
-const normalizePackageKey = (value) =>
-  String(value ?? '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
+const getPackageKey = pkg => String(pkg?.packageKey ?? '').trim().toLowerCase()
 
-const getPackageKey = (pkg = {}) => {
-  const explicitPackageKey = normalizePackageKey(pkg.packageKey)
-  if (explicitPackageKey) return explicitPackageKey
-
-  const frameworkKey = String(pkg.frameworkKey || '').trim()
-  const version = String(pkg.version || '').trim()
-  return frameworkKey && version ? normalizePackageKey(`${frameworkKey}-${version}`) : ''
-}
 const getPackageLabel = (pkg = {}) => {
   const name = String(pkg.packageName || pkg.frameworkName || getPackageKey(pkg)).trim()
   const version = String(pkg.version || '').trim()
@@ -203,99 +191,82 @@ const mapUIContractToCloneForm = (contract = {}) => ({
 })
 
 function SuperAdminUiContractEditor() {
-  const navigate = useNavigate()
   const { uiContractId = '' } = useParams()
   const [searchParams] = useSearchParams()
   const cloneFromId = String(searchParams.get('cloneFrom') || '').trim()
+  const navigate = useNavigate()
+  const sourceContractId = uiContractId || cloneFromId
+  const { currentData: data, isLoading, error } = useGetUiContractQuery(sourceContractId, { skip: !sourceContractId })
+  const loaded = data?.data ?? null
+
+  if (sourceContractId && !error && (isLoading || !loaded)) {
+    return (
+      <section className="super-admin-ui-contracts container">
+        <Card variant="elevated" className="super-admin-ui-contracts__card">
+          <Card.Body className="super-admin-ui-contracts__state"><Spinner size="lg" /></Card.Body>
+        </Card>
+      </section>
+    )
+  }
+
+  if (sourceContractId && error && (!loaded || [401, 403].includes(error.status))) {
+    return (
+      <section className="super-admin-ui-contracts container">
+        <Card variant="elevated" className="super-admin-ui-contracts__card">
+          <Card.Body className="super-admin-ui-contracts__body">
+            <p className="super-admin-ui-contracts__error" role="alert">{normalizeError(error).message}</p>
+            <Button type="button" variant="outline" size="sm" onClick={() => navigate('/super-admin/runtime-control/ui-contracts')}>Back</Button>
+          </Card.Body>
+        </Card>
+      </section>
+    )
+  }
+
+  return <ContractForm refreshFailed={Boolean(error)} loaded={loaded} key={uiContractId + ':' + cloneFromId} uiContractId={uiContractId} cloneFromId={cloneFromId} />
+}
+
+function ContractForm({ refreshFailed, loaded, uiContractId, cloneFromId }) {
+  const navigate = useNavigate()
   const { addToast } = useToaster()
   const isEditMode = Boolean(uiContractId)
   const isCloneMode = !isEditMode && Boolean(cloneFromId)
-  const [form, setForm] = useState({ ...INITIAL_UI_CONTRACT_FORM })
-  const [errors, setErrors] = useState({})
+  const [initialForm] = useState(() => isCloneMode
+    ? mapUIContractToCloneForm(loaded)
+    : isEditMode ? mapUIContractToForm(loaded) : { ...INITIAL_UI_CONTRACT_FORM })
+  const [form, setForm] = useState(initialForm)
+  const [expectedUpdatedAt] = useState(loaded?.updatedAt)
+  const [conflict, setConflict] = useState(false)
+  const stale = conflict || refreshFailed || isEditMode && (!expectedUpdatedAt || expectedUpdatedAt !== loaded?.updatedAt)
+  const [submittedErrors, setErrors] = useState({})
   const [activeTab, setActiveTab] = useState(0)
   const [sectionDialog, setSectionDialog] = useState({ open: false, index: -1, draft: { ...EMPTY_SECTION_DRAFT } })
   const [lifecycleDialog, setLifecycleDialog] = useState({ open: false, index: -1, draft: { ...EMPTY_LIFECYCLE_DRAFT } })
   const [actionDialog, setActionDialog] = useState({ open: false, index: -1, draft: { ...EMPTY_ACTION_DRAFT } })
 
-  const sourceContractId = isEditMode ? uiContractId : cloneFromId
-  const { data, isLoading, error } = useGetUiContractQuery(sourceContractId, { skip: !sourceContractId })
-  const { data: packagesData, isLoading: isLoadingPackages } = useListFrameworkPackagesQuery({
+  const { data: packagesData, isLoading: isLoadingPackages, error: packagesError } = useListFrameworkPackagesQuery({
     page: 1,
     pageSize: 100,
+    allPages: true,
   })
-  const { data: policiesData } = useListWorkflowPoliciesQuery({
+  const { data: policiesData, isFetching: policiesLoading, error: policiesError } = useListWorkflowPoliciesQuery({
     page: 1,
     pageSize: 100,
+    allPages: true,
   })
   const [createUiContract, { isLoading: isCreating }] = useCreateUiContractMutation()
   const [cloneUiContract, { isLoading: isCloning }] = useCloneUiContractMutation()
   const [updateUiContract, { isLoading: isUpdating }] = useUpdateUiContractMutation()
   const isSaving = isCreating || isUpdating || isCloning
-  const loaded = data?.data ?? null
   const isReadOnly = isEditMode && Boolean(loaded?.isLocked || loaded?.isProtected)
   const isFormDisabled = isSaving || isReadOnly
   const packageRows = useMemo(() => packagesData?.data ?? [], [packagesData?.data])
-
-  useEffect(() => {
-    if (!loaded) return
-    if (!isEditMode && !isCloneMode) return
-    const nextForm = isCloneMode
-      ? mapUIContractToCloneForm(loaded)
-      : mapUIContractToForm(loaded)
-    const timeoutId = window.setTimeout(() => setForm(nextForm), 0)
-    return () => window.clearTimeout(timeoutId)
-  }, [isCloneMode, isEditMode, loaded])
 
   const selectedFrameworkKeys = useMemo(
     () => parseUIContractList(form.frameworkKeys, { upper: true }),
     [form.frameworkKeys],
   )
 
-  const sourcePackageSelectValue = useMemo(() => {
-    const explicitPackageKey = String(form.sourcePackageKey || '').trim().toLowerCase()
-    if (explicitPackageKey) return explicitPackageKey
-
-    const sourcePackageVersion = String(form.sourcePackageVersion || '').trim()
-    const sourceFrameworkKey = String(form.sourceFrameworkKey || '').trim().toUpperCase()
-    if (!sourcePackageVersion && !sourceFrameworkKey) return ''
-
-    const sectionPackageKeys = [
-      ...new Set(
-        normalizeSectionPresentationRows(form.sections)
-          .map((section) => section.sourcePackageKey)
-          .filter(Boolean),
-      ),
-    ]
-    if (sectionPackageKeys.length === 1) return sectionPackageKeys[0]
-
-    const packageMatches = packageRows.filter((pkg) => {
-      const packageVersion = String(pkg.version || '').trim()
-      const packageFrameworkKey = String(pkg.frameworkKey || '').trim().toUpperCase()
-      const versionMatches = !sourcePackageVersion || packageVersion === sourcePackageVersion
-      const frameworkMatches = !sourceFrameworkKey || packageFrameworkKey === sourceFrameworkKey
-      return getPackageKey(pkg) && versionMatches && frameworkMatches
-    })
-
-    if (packageMatches.length > 0) return getPackageKey(packageMatches[0])
-    if (sourceFrameworkKey && sourcePackageVersion) return normalizePackageKey(`${sourceFrameworkKey}-${sourcePackageVersion}`)
-    return ''
-  }, [form.sections, form.sourceFrameworkKey, form.sourcePackageKey, form.sourcePackageVersion, packageRows])
-
-  useEffect(() => {
-    if (!sourcePackageSelectValue || form.sourcePackageKey) return
-    const sourcePackage = packageRows.find((pkg) => getPackageKey(pkg) === sourcePackageSelectValue)
-    const timeoutId = window.setTimeout(() => setForm((current) => {
-      if (current.sourcePackageKey) return current
-      return {
-        ...current,
-        sourcePackageKey: sourcePackageSelectValue,
-        sourcePackageVersion: current.sourcePackageVersion || sourcePackage?.version || '',
-        sourceFrameworkKey: current.sourceFrameworkKey || sourcePackage?.frameworkKey || '',
-        introducedInVersion: current.introducedInVersion || sourcePackage?.version || '',
-      }
-    }), 0)
-    return () => window.clearTimeout(timeoutId)
-  }, [form.sourcePackageKey, packageRows, sourcePackageSelectValue])
+  const sourcePackageSelectValue = form.sourcePackageKey || ''
 
   const packageOptions = useMemo(() => {
     const selectedPackageKey = sourcePackageSelectValue
@@ -336,27 +307,30 @@ function SuperAdminUiContractEditor() {
     ]
   }, [form.sourceFrameworkKey, form.sourcePackageVersion, isLoadingPackages, packageRows, selectedFrameworkKeys, sourcePackageSelectValue])
 
-  const selectedPackage = useMemo(
-    () => packageRows.find((pkg) => getPackageKey(pkg) === sourcePackageSelectValue) ?? null,
-    [packageRows, sourcePackageSelectValue],
-  )
+  const matchingPackages = packageRows.filter(pkg => sourcePackageSelectValue && pkg.packageKey === sourcePackageSelectValue)
+  const selectedPackage = !packagesError && matchingPackages.length === 1 ? matchingPackages[0] : null
+  const sourceIssue = selectedPackage ? sectionIdentityIssue(selectedPackage.sections) : ''
+  const customCollision = form.sections.some(row => isCustomSectionPresentation(row) &&
+    selectedPackage?.sections?.some(section => normalizePackageSectionKey(row.sectionKey) === normalizePackageSectionKey(section.sectionKey)))
+  const syncIssue = sourceIssue || sectionIdentityIssue(form.sections) || customCollision
 
   const packageSectionByKey = useMemo(() => {
     const map = new Map()
+    if (sourceIssue) return map
     ;(selectedPackage?.sections ?? []).forEach((section) => {
-      const sectionKey = String(section?.sectionKey || '').trim()
+      const sectionKey = normalizePackageSectionKey(section?.sectionKey)
       if (sectionKey) map.set(sectionKey, section)
     })
     return map
-  }, [selectedPackage])
+  }, [selectedPackage, sourceIssue])
 
   const sectionRows = useMemo(() => {
     const formSections = normalizeSectionPresentationRows(form.sections)
     const rows = formSections.map((section, index) => {
-      const packageSection = packageSectionByKey.get(section.sectionKey)
+      const packageSection = packageSectionByKey.get(normalizePackageSectionKey(section.sectionKey))
       return {
         ...section,
-        id: `section-${section.sectionKey || index}`,
+        id: `section-${index}`,
         rowIndex: index,
         mappingStatus: makeSectionStatus(section, packageSection),
         required: packageSection?.required ?? section.isRequiredDisplay,
@@ -364,15 +338,18 @@ function SuperAdminUiContractEditor() {
       }
     })
 
+    if (sourceIssue) return rows
     ;(selectedPackage?.sections ?? []).forEach((packageSection) => {
       const sectionKey = String(packageSection?.sectionKey || '').trim()
-      if (!sectionKey || formSections.some((section) => !isCustomSectionPresentation(section) && section.sectionKey === sectionKey)) return
+      if (!sectionKey || formSections.some(section => !isCustomSectionPresentation(section)
+        && normalizePackageSectionKey(section.sectionKey) === normalizePackageSectionKey(sectionKey))) return
       rows.push({
         ...buildDefaultSectionPresentation({
           sectionKey,
           runtimePath: packageSection.runtimePath,
           sourcePackageKey: getPackageKey(selectedPackage),
           required: packageSection.required,
+          runtimeManaged: packageSection.sectionMode === 'RUNTIME_MANAGED',
           displayOrder: getNextDisplayOrder(rows),
         }),
         id: `missing-section-${sectionKey}`,
@@ -384,48 +361,39 @@ function SuperAdminUiContractEditor() {
     })
 
     return rows
-  }, [form.sections, packageSectionByKey, selectedPackage])
+  }, [form.sections, packageSectionByKey, selectedPackage, sourceIssue])
 
   const lifecycleRows = useMemo(() => normalizeLifecycleStageRows(form.lifecycleStages), [form.lifecycleStages])
   const actionRows = useMemo(() => normalizeActionRows(form.actions), [form.actions])
 
-  const governedActionOptions = useMemo(() => {
-    const actions = new Set()
-    const policyRows = policiesData?.data ?? []
-    const activePolicies = policyRows.filter((policy) => policy?.status === 'ACTIVE')
+  const policies = policiesError || policiesLoading ? [] : policiesData?.data ?? []
+  const policiesIncomplete = Boolean(policiesError || policiesLoading || !policiesData?.data || policiesData.meta?.totalPages > 1)
+  const { allowed } = governedActionsFor(selectedPackage, policies)
+  const governedActionOptions = [
+    { value: '', label: 'Select governed action' },
+    ...[...allowed].sort().map(value => ({ value, label: value })),
+  ]
+  const currentVerb = actionDialog.draft.governedAction
+  if (currentVerb && !allowed.has(currentVerb)) {
+    governedActionOptions.push({ value: currentVerb, label: currentVerb + ' (unverified)', disabled: true })
+  }
 
-    WORKFLOW_POLICY_GOVERNED_ACTION_OPTIONS.forEach((option) => {
-      const governedAction = String(option?.value || '').trim()
-      if (governedAction) actions.add(governedAction)
-    })
-
-    // Add governedAction from active policies (not policy keys!)
-    activePolicies.forEach((policy) => {
-      const governedAction = String(policy?.governedAction || '').trim()
-      if (governedAction) actions.add(governedAction)
-    })
-
-    // Add actions from existing action rows
-    actionRows.forEach((action) => {
-      if (action.governedAction) actions.add(action.governedAction)
-      if (action.actionKey) actions.add(action.actionKey)
-    })
-    return [
-      { value: '', label: 'Select governed action' },
-      ...[...actions].sort().map((value) => ({ value, label: value })),
-    ]
-  }, [actionRows, policiesData?.data])
-
-  const jsonPreview = useMemo(() => {
-    const formForValidation = sourcePackageSelectValue && !form.sourcePackageKey
-      ? { ...form, sourcePackageKey: sourcePackageSelectValue }
-      : form
-    const { payload } = validateUIContractForm(formForValidation, {
-      isEditMode: isEditMode && !isCloneMode,
-      sourcePackage: selectedPackage,
-    })
-    return JSON.stringify(payload, null, 2)
-  }, [form, isCloneMode, isEditMode, selectedPackage, sourcePackageSelectValue])
+  const { errors: checks, payload } = validateUIContractForm(form, {
+    isEditMode, sourcePackage: selectedPackage, originalSections: loaded?.sections ?? [], policies, policiesIncomplete,
+  })
+  const errors = { ...submittedErrors }
+  for (const key of ['sections', 'actions', 'sourcePackageKey']) {
+    if (checks[key]) errors[key] = checks[key]
+  }
+  // The clone endpoint copies configuration directly from the source.
+  const cloneDefaults = useMemo(() => isCloneMode
+    ? validateUIContractForm(initialForm).payload
+    : null, [initialForm, isCloneMode])
+  const cloneChanged = isCloneMode && Object.keys(payload).some(key =>
+    !['uiContractKey', 'name', 'description'].includes(key) &&
+    JSON.stringify(payload[key]) !== JSON.stringify(cloneDefaults[key]))
+  const blockingIssue = stale || cloneChanged || checks.sourcePackageKey || checks.sections || checks.actions
+  const jsonPreview = JSON.stringify(payload, null, 2)
 
   const navigateToUiContracts = (options) => navigate('/super-admin/runtime-control/ui-contracts', options)
   const handleBack = () => navigateToUiContracts()
@@ -435,6 +403,7 @@ function SuperAdminUiContractEditor() {
   }
 
   const handleSourcePackageChange = (packageKey) => {
+    setErrors({})
     const pkg = packageRows.find((row) => getPackageKey(row) === packageKey)
     setForm((current) => ({
       ...current,
@@ -446,29 +415,7 @@ function SuperAdminUiContractEditor() {
   }
 
   const syncSectionsFromPackage = () => {
-    if (!selectedPackage) {
-      setErrors((current) => ({
-        ...current,
-        sourcePackageKey: 'Select a source package before syncing sections.',
-      }))
-      return
-    }
-
-    const packageSectionByCurrentKey = new Map(
-      (selectedPackage.sections ?? [])
-        .map((packageSection) => [String(packageSection?.sectionKey || '').trim(), packageSection])
-        .filter(([sectionKey]) => Boolean(sectionKey)),
-    )
-    const runtimePathConflicts = normalizeSectionPresentationRows(form.sections)
-      .filter((section) => !isCustomSectionPresentation(section))
-      .filter((section) => {
-        const packageSection = packageSectionByCurrentKey.get(section.sectionKey)
-        if (!packageSection) return false
-        const existingRuntimePath = String(section.runtimePath || '').trim()
-        const packageRuntimePath = String(packageSection.runtimePath || '').trim()
-        return existingRuntimePath && packageRuntimePath && existingRuntimePath !== packageRuntimePath
-      })
-      .map((section) => section.sectionKey)
+    if (isFormDisabled || syncIssue || !selectedPackage || checks.sourcePackageKey) return
 
     setForm((current) => {
       const sourcePackageKey = getPackageKey(selectedPackage)
@@ -476,18 +423,15 @@ function SuperAdminUiContractEditor() {
       const existingByKey = new Map(
         existingSections
           .filter((section) => !isCustomSectionPresentation(section))
-          .map((section) => [section.sectionKey, section]),
+          .map((section) => [normalizePackageSectionKey(section.sectionKey), section]),
       )
       let nextDisplayOrder = getNextDisplayOrder(existingSections) - 10
       const syncedSections = (selectedPackage.sections ?? []).map((packageSection) => {
         const sectionKey = String(packageSection?.sectionKey || '').trim()
-        const existing = existingByKey.get(sectionKey)
+        const existing = existingByKey.get(normalizePackageSectionKey(sectionKey))
         if (existing) {
-          const packageRuntimePath = String(packageSection.runtimePath || '').trim()
-          const existingRuntimePath = String(existing.runtimePath || '').trim()
           return {
             ...existing,
-            runtimePath: existingRuntimePath || packageRuntimePath,
             sourcePackageKey,
             source: UI_CONTRACT_SECTION_SOURCES.PACKAGE,
             isCustom: false,
@@ -500,13 +444,14 @@ function SuperAdminUiContractEditor() {
           runtimePath: packageSection.runtimePath,
           sourcePackageKey,
           required: packageSection.required,
+          runtimeManaged: packageSection.sectionMode === 'RUNTIME_MANAGED',
           displayOrder: nextDisplayOrder,
         })
       })
 
-      const syncedKeys = new Set(syncedSections.map((section) => section.sectionKey))
+      const syncedKeys = new Set(syncedSections.map((section) => normalizePackageSectionKey(section.sectionKey)))
       const orphanedSections = existingSections.filter((section) =>
-        isCustomSectionPresentation(section) || !syncedKeys.has(section.sectionKey))
+        isCustomSectionPresentation(section) || !syncedKeys.has(normalizePackageSectionKey(section.sectionKey)))
 
       return {
         ...current,
@@ -517,13 +462,7 @@ function SuperAdminUiContractEditor() {
         sections: [...syncedSections, ...orphanedSections],
       }
     })
-    setErrors((current) => ({
-      ...current,
-      sourcePackageKey: undefined,
-      sections: runtimePathConflicts.length > 0
-        ? `Runtime path conflicts detected for package sections: ${runtimePathConflicts.join(', ')}.`
-        : undefined,
-    }))
+    setErrors({})
   }
 
   const handleSubmit = async (event) => {
@@ -537,16 +476,9 @@ function SuperAdminUiContractEditor() {
       return
     }
 
-    setErrors({})
-    const formForValidation = sourcePackageSelectValue && !form.sourcePackageKey
-      ? { ...form, sourcePackageKey: sourcePackageSelectValue }
-      : form
-    const { errors: nextErrors, payload } = validateUIContractForm(formForValidation, {
-      isEditMode: isEditMode && !isCloneMode,
-      sourcePackage: selectedPackage,
-    })
-    if (Object.keys(nextErrors).length > 0) {
-      setErrors(nextErrors)
+    if (stale || isSaving || cloneChanged) return
+    if (Object.keys(checks).length > 0) {
+      setErrors(checks)
       return
     }
 
@@ -554,7 +486,7 @@ function SuperAdminUiContractEditor() {
       if (isCloneMode) {
         await cloneUiContract({ uiContractId: cloneFromId, ...payload }).unwrap()
       } else if (isEditMode) {
-        await updateUiContract({ uiContractId, ...payload }).unwrap()
+        await updateUiContract({ uiContractId, expectedUpdatedAt, ...payload }).unwrap()
       } else {
         await createUiContract(payload).unwrap()
       }
@@ -565,6 +497,7 @@ function SuperAdminUiContractEditor() {
       })
       navigateToUiContracts({ state: { runtimeControlSaved: true } })
     } catch (err) {
+      if (err?.data?.error?.details?.reason === 'UI_CONTRACT_STALE') setConflict(true)
       const appError = normalizeError(err)
       const fieldErrors = getRuntimeControlFieldErrorMap(appError, UI_CONTRACT_FORM_ERROR_FIELDS)
       if (Object.keys(fieldErrors).length > 0) {
@@ -591,6 +524,9 @@ function SuperAdminUiContractEditor() {
     actions: countErrorsForFields(errors, ['actions']),
   }
 
+  const sectionSource = !isCustomSectionPresentation(sectionDialog.draft)
+    ? packageSectionByKey.get(normalizePackageSectionKey(sectionDialog.draft.sectionKey)) : null
+
   const openSectionDialog = (row = null) => {
     const draft = row
       ? { ...EMPTY_SECTION_DRAFT, ...row }
@@ -599,6 +535,7 @@ function SuperAdminUiContractEditor() {
   }
 
   const saveSectionDraft = () => {
+    setErrors({})
     const draft = normalizeSectionPresentationRows([sectionDialog.draft])[0]
     setForm((current) => {
       const sections = normalizeSectionPresentationRows(current.sections)
@@ -610,8 +547,12 @@ function SuperAdminUiContractEditor() {
     setSectionDialog({ open: false, index: -1, draft: { ...EMPTY_SECTION_DRAFT } })
   }
 
+  const canRemoveSection = row => row?.isVisible !== false && (isCustomSectionPresentation(row)
+    || (selectedPackage && !sourceIssue && !packageSectionByKey.has(normalizePackageSectionKey(row.sectionKey))))
+
   const removeSection = (rowIndex) => {
-    if (rowIndex < 0) return
+    if (rowIndex < 0 || !canRemoveSection(form.sections[rowIndex])) return
+    setErrors({})
     setForm((current) => ({
       ...current,
       sections: normalizeSectionPresentationRows(current.sections).filter((_, index) => index !== rowIndex),
@@ -654,6 +595,7 @@ function SuperAdminUiContractEditor() {
   }
 
   const saveActionDraft = () => {
+    setErrors({})
     const draft = normalizeActionRows([actionDialog.draft])[0]
     setForm((current) => {
       const rows = normalizeActionRows(current.actions)
@@ -666,6 +608,7 @@ function SuperAdminUiContractEditor() {
   }
 
   const removeAction = (index) => {
+    setErrors({})
     setForm((current) => ({
       ...current,
       actions: normalizeActionRows(current.actions).filter((_, rowIndex) => rowIndex !== index),
@@ -689,7 +632,7 @@ function SuperAdminUiContractEditor() {
       render: (_value, row) => (
         <div className="super-admin-ui-contracts__row-buttons">
           <Button type="button" size="sm" variant="outline" onClick={() => openSectionDialog(row)}>Edit</Button>
-          {row.rowIndex >= 0 ? (
+          {row.rowIndex >= 0 && canRemoveSection(row) ? (
             <Button type="button" size="sm" variant="ghost" onClick={() => removeSection(row.rowIndex)}>Remove</Button>
           ) : null}
         </div>
@@ -728,7 +671,7 @@ function SuperAdminUiContractEditor() {
       key: 'actions',
       label: 'Actions',
       render: (_value, row) => {
-        const index = actionRows.findIndex((action) => action.actionKey === row.actionKey)
+        const index = actionRows.indexOf(row)
         return (
           <div className="super-admin-ui-contracts__row-buttons">
             <Button type="button" size="sm" variant="outline" onClick={() => openActionDialog(row, index)}>Edit</Button>
@@ -739,31 +682,9 @@ function SuperAdminUiContractEditor() {
     },
   ]
 
-  if ((isEditMode || isCloneMode) && isLoading) {
-    return (
-      <section className="super-admin-ui-contracts container">
-        <Card variant="elevated" className="super-admin-ui-contracts__card">
-          <Card.Body className="super-admin-ui-contracts__state"><Spinner size="lg" /></Card.Body>
-        </Card>
-      </section>
-    )
-  }
-
-  if ((isEditMode || isCloneMode) && error) {
-    return (
-      <section className="super-admin-ui-contracts container">
-        <Card variant="elevated" className="super-admin-ui-contracts__card">
-          <Card.Body className="super-admin-ui-contracts__body">
-            <p className="super-admin-ui-contracts__error" role="alert">{normalizeError(error).message}</p>
-            <Button type="button" variant="outline" size="sm" onClick={() => handleBack()}>Back</Button>
-          </Card.Body>
-        </Card>
-      </section>
-    )
-  }
-
   return (
     <PageShell className="super-admin-ui-contracts container" aria-label="UI Contract editor">
+      <EditorHelp topic="ui-contract-editor" label="UI Contract editor Help" />
       <PageHeader
         title={isCloneMode ? 'Clone UI Contract' : isEditMode ? 'UI Contract Editor' : 'Create UI Contract'}
         subtitle="Configure package-synced presentation controls for runtime sections, lifecycle stages, and governed actions."
@@ -781,6 +702,7 @@ function SuperAdminUiContractEditor() {
                 ) : null}
               </div>
 
+              {stale && !isReadOnly && <p role="alert">The saved version changed or could not be verified. Copy your edits and reload before saving.</p>}
               {isReadOnly ? (
                 <Card variant="outlined" className="super-admin-ui-contracts__locked-banner" role="status">
                   <Card.Body className="super-admin-ui-contracts__locked-banner-body">
@@ -794,6 +716,12 @@ function SuperAdminUiContractEditor() {
                 </Card>
               ) : null}
 
+              {isCloneMode && (
+                <p role={cloneChanged ? 'alert' : 'status'}>
+                  A clone saves only the key, name and description. Edit configuration in the resulting draft.
+                  {cloneChanged && ' Restore the original configuration before saving this clone.'}
+                </p>
+              )}
               {(isEditMode || isCloneMode) && loaded ? (
                 <div className="super-admin-ui-contracts__dependency-grid">
                   <ReadOnlyValue label="Version" value={`v${form.componentVersion || 1}`} />
@@ -830,6 +758,7 @@ function SuperAdminUiContractEditor() {
                     <Select
                       id="ui-contract-status"
                       value={form.status}
+                      disabled={isCloneMode}
                       options={UI_CONTRACT_FORM_STATUS_OPTIONS}
                       onChange={(event) => setForm((current) => ({ ...current, status: event.target.value }))}
                       error={errors.status}
@@ -849,8 +778,8 @@ function SuperAdminUiContractEditor() {
               </section>
 
               <div className="super-admin-ui-contracts__toggles">
-                <Tickbox id="ui-contract-system" label="System Contract" checked={Boolean(form.isSystem)} onChange={(event) => setForm((current) => ({ ...current, isSystem: event.target.checked }))} />
-                <Tickbox id="ui-contract-protected" label="Protected" checked={Boolean(form.isProtected)} onChange={(event) => setForm((current) => ({ ...current, isProtected: event.target.checked }))} />
+                <Tickbox disabled={isCloneMode} id="ui-contract-system" label="System Contract" checked={Boolean(form.isSystem)} onChange={(event) => setForm((current) => ({ ...current, isSystem: event.target.checked }))} />
+                <Tickbox disabled={isCloneMode} id="ui-contract-protected" label="Protected" checked={Boolean(form.isProtected)} onChange={(event) => setForm((current) => ({ ...current, isProtected: event.target.checked }))} />
               </div>
 
               <TabView activeTab={activeTab} onTabChange={setActiveTab} variant="pills" size="sm" evenTabs>
@@ -938,11 +867,11 @@ function SuperAdminUiContractEditor() {
                       <div>
                         <h3>Sections</h3>
                         <p className="super-admin-ui-contracts__helper">
-                          Configure how package sections appear to users at runtime. Runtime paths are inherited from the selected package.
+                          Keep every package section, including hidden and runtime-managed rows. Sync adds missing rows and keeps existing paths. Edit a conflicting row to confirm its exact package path.
                         </p>
                       </div>
                       <div className="super-admin-ui-contracts__row-buttons">
-                        <Button type="button" variant="outline" size="sm" onClick={syncSectionsFromPackage}>
+                        <Button type="button" variant="outline" size="sm" onClick={syncSectionsFromPackage} disabled={!selectedPackage || Boolean(syncIssue || checks.sourcePackageKey)}>
                           Sync Sections From Package
                         </Button>
                         <Button type="button" variant="primary" size="sm" onClick={() => openSectionDialog()}>
@@ -1004,7 +933,7 @@ function SuperAdminUiContractEditor() {
                       <div>
                         <h3>Actions</h3>
                         <p className="super-admin-ui-contracts__helper">
-                          Define button labels, confirmation copy, success/failure messages, and governed action mappings.
+                          Give each visible action a unique order. Choose a registered action or one supplied by an active workflow policy bound to this package.
                         </p>
                       </div>
                       <Button type="button" variant="primary" size="sm" onClick={() => openActionDialog()}>
@@ -1038,7 +967,7 @@ function SuperAdminUiContractEditor() {
                       <ReadOnlyValue label="UI Section Rows" value={String(form.sections?.length ?? 0)} />
                       <ReadOnlyValue label="Workflow Bindings" value={String(selectedPackage?.workflowBindings?.length ?? 0)} />
                     </div>
-                    {sectionRows.some((row) => row.mappingStatus !== 'Mapped') ? (
+                    {sectionRows.some((row) => ![UI_CONTRACT_SECTION_MAPPING_STATUSES.MAPPED, UI_CONTRACT_SECTION_MAPPING_STATUSES.CUSTOM].includes(row.mappingStatus)) ? (
                       <p className="super-admin-ui-contracts__table-note">
                         Review section mapping statuses before activation. Orphaned rows are preserved for safe migration.
                       </p>
@@ -1066,7 +995,7 @@ function SuperAdminUiContractEditor() {
 
               <div className="super-admin-ui-contracts__actions">
                 <Button type="button" variant="outline" size="sm" disabled={isSaving} onClick={() => handleBack()}>Cancel</Button>
-                <Button type="submit" variant="primary" size="sm" loading={isSaving} disabled={isReadOnly}>
+                <Button type="submit" variant="primary" size="sm" loading={isSaving} disabled={isReadOnly || Boolean(blockingIssue)}>
                   {isCloneMode ? 'Save Clone' : isEditMode ? 'Save Changes' : 'Create UI Contract'}
                 </Button>
               </div>
@@ -1081,7 +1010,7 @@ function SuperAdminUiContractEditor() {
         </Dialog.Header>
         <Dialog.Body className="super-admin-ui-contracts__dialog-body">
           <div className="super-admin-ui-contracts__readonly-grid">
-            {sectionDialog.draft.runtimePath ? (
+            {sectionDialog.draft.runtimePath || !isCustomSectionPresentation(sectionDialog.draft) ? (
               <ReadOnlyValue label="Section Key" value={sectionDialog.draft.sectionKey} />
             ) : (
               <UiContractEditorField id="section-key" label="Section Key" required>
@@ -1104,6 +1033,11 @@ function SuperAdminUiContractEditor() {
               </UiContractEditorField>
             )}
             <ReadOnlyValue label="Runtime Path" value={sectionDialog.draft.runtimePath} />
+            {sectionSource && sectionSource.runtimePath !== sectionDialog.draft.runtimePath && (
+              <Button type="button" variant="outline" size="sm" onClick={() => setSectionDialog(current => ({
+                ...current, draft: { ...current.draft, runtimePath: sectionSource.runtimePath },
+              }))}>Use package path {sectionSource.runtimePath}</Button>
+            )}
             <ReadOnlyValue label="Required" value={toBooleanLabel(sectionDialog.draft.isRequiredDisplay)} />
           </div>
           <div className="super-admin-ui-contracts__filters">
@@ -1184,7 +1118,7 @@ function SuperAdminUiContractEditor() {
         <Dialog.Body className="super-admin-ui-contracts__dialog-body">
           <div className="super-admin-ui-contracts__filters">
             <UiContractEditorField id="action-key" label="Action Key" required>
-              <Input id="action-key" value={actionDialog.draft.actionKey} onChange={(event) => setActionDialog((current) => ({ ...current, draft: { ...current.draft, actionKey: event.target.value, governedAction: current.draft.governedAction || event.target.value } }))} fullWidth />
+              <Input id="action-key" value={actionDialog.draft.actionKey} onChange={(event) => setActionDialog((current) => ({ ...current, draft: { ...current.draft, actionKey: event.target.value } }))} fullWidth />
             </UiContractEditorField>
             <UiContractEditorField id="governed-action" label="Governed Action" required>
               <Select id="governed-action" value={actionDialog.draft.governedAction} options={governedActionOptions} onChange={(event) => setActionDialog((current) => ({ ...current, draft: { ...current.draft, governedAction: event.target.value } }))} />

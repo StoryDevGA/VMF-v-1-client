@@ -12,6 +12,14 @@ import { readFileSync } from 'node:fs'
 const show = (search = '') => render(<MemoryRouter initialEntries={['/help' + search]}><Help /></MemoryRouter>)
 
 describe('Help page', () => {
+  it.each(['framework-package-editor', 'ui-contract-editor', 'discovery-evidence-readiness'])(
+    'keeps the unpublished %s draft out of public navigation and direct reads', slug => {
+      show('?article=' + slug)
+      expect(HELP_ARTICLES.some(article => article.slug === slug)).toBe(false)
+      expect(screen.getByRole('heading', { name: 'Help article unavailable' })).toBeVisible()
+    },
+  )
+
   it('renders the page heading', () => {
     show()
     expect(

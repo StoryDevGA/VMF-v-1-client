@@ -1,3 +1,5 @@
+import PackageConfigurationReadiness from './PackageConfigurationReadiness.jsx'
+import { checkPackageMapping, packageCheckpointState, hasValidatedLock } from './packageConfigurationReadiness.js'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import DisplayRevisionPanel from './DisplayRevisionPanel.jsx'
 import DiscoveryPolicyPanel from './DiscoveryPolicyPanel.jsx'
@@ -10,6 +12,7 @@ import { Button } from '../../components/Button'
 import { Card } from '../../components/Card'
 import { Dialog } from '../../components/Dialog'
 import { Fieldset } from '../../components/Fieldset'
+import EditorHelp from '../Help/EditorHelp'
 import { PageHeader, PageShell } from '../../components/PageShell'
 import { HorizontalScroll } from '../../components/HorizontalScroll'
 import { Input } from '../../components/Input'
@@ -1355,7 +1358,8 @@ function SuperAdminFrameworkPackageEditor() {
   })
 
   const {
-    data: packageResponse,
+    currentData: packageResponse,
+    isFetching: packageRefreshing,
     isLoading: isPackageLoading,
     error: packageError,
     refetch: refetchPackage,
@@ -1382,7 +1386,9 @@ function SuperAdminFrameworkPackageEditor() {
   })
 
   const {
-    data: latestCheckpointResponse,
+    currentData: latestCheckpointResponse,
+    isFetching: checkpointLoading,
+    error: checkpointError,
     refetch: refetchLatestCheckpoint,
   } = useGetFrameworkPackageLatestCheckpointQuery(packageId, {
     skip: !isEditMode,
@@ -1448,7 +1454,7 @@ function SuperAdminFrameworkPackageEditor() {
     frameworkKey: form.frameworkKey || undefined,
   })
 
-  const { data: uiContractResponse } = useListUiContractsQuery({
+  const { currentData: uiContractResponse } = useListUiContractsQuery({
     page: 1,
     pageSize: 100,
     status: 'ACTIVE',
@@ -1456,7 +1462,7 @@ function SuperAdminFrameworkPackageEditor() {
     version: form.version || undefined,
   })
   const selectedUiContractKey = String(form.uiContractKey ?? '').trim()
-  const { data: selectedUiContractResponse } = useListUiContractsQuery(
+  const { currentData: selectedUiContractResponse, isFetching: contractLoading, error: contractError } = useListUiContractsQuery(
     {
       page: 1,
       pageSize: 25,
@@ -1483,6 +1489,8 @@ function SuperAdminFrameworkPackageEditor() {
   const supportedFrameworkKeys = buildFrameworkRegistryAllowedKeys(registryRows)
   const existingPackages = useMemo(() => packageListResponse?.data ?? [], [packageListResponse?.data])
   const loadedPackage = packageResponse?.data ?? null
+  const savedForm = useMemo(() => loadedPackage ? mapFrameworkPackageToForm(loadedPackage) : null, [loadedPackage])
+  const draftChanged = isEditMode && loadedPackage?.status === 'DRAFT' && JSON.stringify(form) !== JSON.stringify(savedForm)
   const restrictedRegistration = Boolean(loadedPackage?.am02Registration)
   const packageAppError = packageError ? normalizeError(packageError) : null
   const dependencyAppError = dependencyError ? normalizeError(dependencyError) : null
@@ -1527,8 +1535,8 @@ function SuperAdminFrameworkPackageEditor() {
     () => {
       const rowsByKey = new Map()
       for (const row of [
-        ...(uiContractResponse?.data ?? []),
         ...(selectedUiContractResponse?.data ?? []),
+        ...(uiContractResponse?.data ?? []),
       ]) {
         const key = String(row?.uiContractKey ?? '').trim()
         if (!key || rowsByKey.has(key)) continue
@@ -1560,83 +1568,35 @@ function SuperAdminFrameworkPackageEditor() {
     ]
   }, [selectedUiContract, uiContractRows])
 
-  const uiContractCompatibility = useMemo(() => {
-    const packageSections = Array.isArray(form.sections) ? form.sections : []
-    const packageSectionKeys = packageSections
-      .map((section) => normalizeSectionKey(section.sectionKey))
-      .filter(Boolean)
-    const packageSectionByKey = new Map(packageSections.map((section) => [
-      normalizeSectionKey(section.sectionKey),
-      normalizeRuntimePath(section.runtimePath),
-    ]))
-
-    if (packageSectionKeys.length === 0) {
-      return {
-        status: 'PASS',
-        message: 'No package sections require UI Contract mappings yet.',
-        missing: [],
-        orphaned: [],
-        mismatched: [],
-      }
-    }
-
-    if (!form.uiContractKey) {
-      return {
-        status: 'FAIL',
-        message: 'Select a UI Contract before validating a package with sections.',
-        missing: packageSectionKeys,
-        orphaned: [],
-        mismatched: [],
-      }
-    }
-
-    const contractSections = Array.isArray(selectedUiContract?.sections) ? selectedUiContract.sections : []
-    const mappedSections = contractSections.filter((section) =>
-      section?.isCustom !== true
-      && String(section?.source ?? '').trim().toUpperCase() !== 'CUSTOM')
-    const mappedSectionByKey = new Map(mappedSections.map((section) => [
-      normalizeSectionKey(section.sectionKey),
-      normalizeRuntimePath(section.runtimePath),
-    ]))
-    const missing = packageSectionKeys.filter((sectionKey) => !mappedSectionByKey.has(sectionKey))
-    const orphaned = [...mappedSectionByKey.keys()].filter((sectionKey) => !packageSectionByKey.has(sectionKey))
-    const mismatched = packageSectionKeys.filter((sectionKey) =>
-      mappedSectionByKey.has(sectionKey)
-      && mappedSectionByKey.get(sectionKey) !== packageSectionByKey.get(sectionKey))
-
-    if (!selectedUiContract) {
-      return {
-        status: 'WARN',
-        message: 'The selected UI Contract is not in the active compatibility list.',
-        missing,
-        orphaned,
-        mismatched,
-      }
-    }
-
-    if (missing.length > 0 || orphaned.length > 0 || mismatched.length > 0) {
-      return {
-        status: 'FAIL',
-        message: 'Package sections and UI Contract sections need alignment before validation.',
-        missing,
-        orphaned,
-        mismatched,
-      }
-    }
-
-    return {
-      status: 'PASS',
-      message: 'Package sections match the selected UI Contract mappings.',
-      missing,
-      orphaned,
-      mismatched,
-    }
-  }, [form.sections, form.uiContractKey, selectedUiContract])
-
-  const uiContractBinding = loadedPackage?.uiContractBinding ?? null
+  const uiContractBinding = isEditMode ? loadedPackage?.uiContractBinding : null
+  // A deliberate draft selection is resolved server-side on save.
+  const changedSelection = isEditMode && form.uiContractKey !== (loadedPackage?.uiContractKey ?? '')
+  const savedBindingMismatch = Boolean(isEditMode && savedForm && uiContractBinding && checkPackageMapping(
+    savedForm, uiContractRows.find(row => row.uiContractKey === savedForm.uiContractKey), uiContractBinding,
+  ).bindingMismatch)
+  const uiContractCompatibility = useMemo(() => checkPackageMapping(
+    form, selectedUiContract, changedSelection || form.refreshBinding ? null : uiContractBinding,
+  ), [form, selectedUiContract, changedSelection, uiContractBinding])
+  const contractUnavailable = selectedUiContractKey && (contractError || contractLoading)
+  const mappingIssue = contractUnavailable
+    ? contractLoading ? 'Checking the selected UI Contract…' : 'UI Contract lookup failed. Reload before continuing.'
+    : uiContractCompatibility.status !== 'PASS' ? uiContractCompatibility.message
+      : selectedUiContract && (selectedUiContract.status !== 'ACTIVE' || selectedUiContract.versionStatus !== 'ACTIVE')
+        ? 'Select an active UI Contract with an active version.'
+        : ''
   const dependencyData = dependencyResponse?.data ?? null
   const integrityData = integrityResponse?.data ?? null
-  const latestCheckpointData = checkpointResult ?? latestCheckpointResponse?.data ?? loadedPackage?.lastCheckpointResult ?? null
+  const savedCheckpoint = latestCheckpointResponse?.data ?? loadedPackage?.lastCheckpointResult ?? null
+  const latestCheckpointData = checkpointResult && checkpointResult.previous === savedCheckpoint
+    ? checkpointResult.value : savedCheckpoint
+  const checkpointState = checkpointError ? 'Read failed' : checkpointLoading || packageRefreshing ? 'Checking'
+    : draftChanged ? 'Unsaved changes'
+      : packageCheckpointState(isEditMode ? loadedPackage : null, savedCheckpoint)
+  const validatedLock = latestCheckpointData === savedCheckpoint && hasValidatedLock(loadedPackage, checkpointState)
+  const mappingReport = mappingIssue ? {
+    status: contractUnavailable || uiContractCompatibility.status === 'WARN' ? 'WARN' : 'FAIL',
+    message: mappingIssue,
+  } : uiContractCompatibility
   const checkpointIntegrityData = useMemo(
     () => buildCheckpointIntegrityView(latestCheckpointData),
     [latestCheckpointData],
@@ -1761,7 +1721,8 @@ function SuperAdminFrameworkPackageEditor() {
   const cloneSourceAllowed = !restrictedRegistration && (!isCloneMode
     || cloneSourceStatus === FRAMEWORK_PACKAGE_STATUSES.ACTIVE
     || cloneSourceStatus === FRAMEWORK_PACKAGE_STATUSES.VALIDATED)
-  const saveDisabled = (
+  const structuralSaveBlocked = !isCloneMode && !directEditLocked && Boolean(mappingIssue)
+  const saveDisabled = structuralSaveBlocked || (
     activePackageLocked ? !activePackageSafeEditTab : directEditLocked
   ) || (isCloneMode && (!cloneSourceLoaded || !cloneSourceAllowed))
   const submitButtonLabel = isCloneMode
@@ -1873,8 +1834,8 @@ function SuperAdminFrameworkPackageEditor() {
   const runtimeValidationResultLabel = runtimeValidationIsStale ? 'Last Result' : 'Result'
   const runtimeValidationOutcomeLabel = runtimeValidationIsStale ? 'Last Outcome' : 'Outcome'
   const latestCheckpointAllowsActivation =
-    latestCheckpointStatus === 'PASS'
-    || latestCheckpointStatus === 'PASS_WITH_WARNINGS'
+    !draftChanged && !mappingIssue && (latestCheckpointStatus === 'PASS' || latestCheckpointStatus === 'PASS_WITH_WARNINGS')
+    && validatedLock
   const activationCheckpointBlockingRequirement = latestCheckpointAllowsActivation
     ? null
     : {
@@ -1883,14 +1844,15 @@ function SuperAdminFrameworkPackageEditor() {
         reason: latestCheckpointStatus === 'FAIL' ? 'RUNTIME_CHECKPOINT_FAILED' : 'RUNTIME_CHECKPOINT_NOT_READY',
         message: latestCheckpointStatus === 'FAIL'
           ? `${Number(latestCheckpointData?.summary?.failed) || 0} blocking checkpoint issue${Number(latestCheckpointData?.summary?.failed) === 1 ? '' : 's'} must be resolved before activation.`
-          : 'Run the Runtime Architecture Checkpoint before activation.',
+          : mappingIssue || (checkpointState === 'Stale' ? 'The saved checkpoint is stale. Re-run it before activation.'
+            : 'Run the Runtime Architecture Checkpoint before activation and verify the stored lock.'),
       }
   const runtimeActivationEffectiveReady = runtimeActivationReadinessReady && !activationCheckpointBlockingRequirement
   const runtimeActivationEffectiveLabel = activationCheckpointBlockingRequirement
-    ? latestCheckpointDisplay.text
+    ? latestCheckpointStatus === 'FAIL' || latestCheckpointStatus === 'NOT_RUN' ? latestCheckpointDisplay.text : 'Review required'
     : runtimeActivationReadinessLabel
   const runtimeActivationEffectiveVariant = activationCheckpointBlockingRequirement
-    ? getCheckStatusVariant(latestCheckpointStatus)
+    ? latestCheckpointStatus === 'FAIL' ? 'error' : 'warning'
     : runtimeActivationReadinessVariant
   const runtimeActivationEffectiveBlockingRequirements = activationCheckpointBlockingRequirement
     ? [activationCheckpointBlockingRequirement]
@@ -1921,12 +1883,12 @@ function SuperAdminFrameworkPackageEditor() {
       ? 'Clone surface for a governed draft package.'
       : 'Editor surface for a new framework package.'
   // Only drafts enter validation; validated and active non-default packages use governed activation.
-  const canValidatePackage = !restrictedRegistration && isEditMode && form.status === FRAMEWORK_PACKAGE_STATUSES.DRAFT
+  const canValidatePackage = !restrictedRegistration && !mappingIssue && !draftChanged && !packageRefreshing && Boolean(loadedPackage) && isEditMode && form.status === FRAMEWORK_PACKAGE_STATUSES.DRAFT
   const activationStatusEligible = form.status === FRAMEWORK_PACKAGE_STATUSES.VALIDATED
     || (form.status === FRAMEWORK_PACKAGE_STATUSES.ACTIVE && loadedPackage?.isDefault === false)
   const canActivatePackage = Boolean(
     !restrictedRegistration && isEditMode
-    && activationStatusEligible
+    && activationStatusEligible && validatedLock && !mappingIssue && !changedSelection
     && normalizeSectionKey(form.packageKey)
     && (!Array.isArray(form.sections) || form.sections.length === 0 || Boolean(String(form.uiContractKey ?? '').trim()))
     && latestCheckpointAllowsActivation
@@ -2149,17 +2111,25 @@ function SuperAdminFrameworkPackageEditor() {
     // Synchronous reset is intentional here: deferring it can drop a same-tick mutation probe result.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setRuntimeValidationResult(null)
+    setCheckpointResult(null)
     setRuntimeValidationFilters({ ...INITIAL_RUNTIME_VALIDATION_FILTERS })
     setRuntimeValidationCodeDetail(null)
     setIntegrityMessageDetail(null)
   }, [loadedPackageId])
 
+  const hydratedDraft = useRef(null)
   useEffect(() => {
-    if (!isEditMode || !loadedPackage) return
-    // Loading the editor form synchronously avoids a blank-form paint on route changes.
+    if (!isEditMode || !loadedPackage) {
+      hydratedDraft.current = null
+      return
+    }
+    const previous = hydratedDraft.current
+    hydratedDraft.current = { id: loadedPackageId, savedForm }
+    // A persisted checkpoint refreshes telemetry even if the user has started typing.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setForm(mapFrameworkPackageToForm(loadedPackage))
-  }, [isEditMode, loadedPackage])
+    setForm(current => previous?.id === loadedPackageId &&
+      JSON.stringify(current) !== JSON.stringify(previous.savedForm) ? current : savedForm)
+  }, [isEditMode, loadedPackage, loadedPackageId, savedForm])
 
   useEffect(() => {
     if (!isCloneMode || !loadedPackage) return
@@ -2378,6 +2348,8 @@ function SuperAdminFrameworkPackageEditor() {
       return
     }
 
+    if (structuralSaveBlocked) return
+
     if (isCloneMode && (!cloneSourceLoaded || !cloneSourceAllowed)) {
       addToast({
         title: 'Clone source is not eligible',
@@ -2481,7 +2453,7 @@ function SuperAdminFrameworkPackageEditor() {
   }
 
   const handleRunCheckpoint = async () => {
-    if (restrictedRegistration || !isEditMode || !packageId) return
+    if (draftChanged || restrictedRegistration || !isEditMode || !packageId) return
     try {
       const result = await runFrameworkPackageCheckpoint({
         packageId,
@@ -2489,7 +2461,7 @@ function SuperAdminFrameworkPackageEditor() {
         persist: true,
       }).unwrap()
       const checkpoint = result?.data ?? result ?? null
-      setCheckpointResult(checkpoint)
+      setCheckpointResult({ previous: savedCheckpoint, value: checkpoint })
       refreshRuntimePackageReadiness()
       addToast({
         title: checkpoint?.status === 'FAIL' ? 'Checkpoint failed' : 'Checkpoint completed',
@@ -2509,11 +2481,11 @@ function SuperAdminFrameworkPackageEditor() {
   }
 
   const handleValidatePackage = async () => {
-    if (restrictedRegistration || !isEditMode || !packageId) return
+    if (!canValidatePackage || !packageId) return
     try {
       const result = await validateFrameworkPackage({ packageId }).unwrap()
       const checkpoint = result?.data?.checkpoint ?? result?.checkpoint ?? null
-      setCheckpointResult(checkpoint)
+      setCheckpointResult({ previous: savedCheckpoint, value: checkpoint })
       refreshRuntimePackageReadiness()
       addToast({
         title: checkpoint?.status === 'FAIL' ? 'Checkpoint failed' : 'Package validated',
@@ -2525,7 +2497,7 @@ function SuperAdminFrameworkPackageEditor() {
     } catch (err) {
       const checkpoint = getCheckpointFromMutationError(err)
       if (checkpoint) {
-        setCheckpointResult(checkpoint)
+        setCheckpointResult({ previous: savedCheckpoint, value: checkpoint })
         refreshRuntimePackageReadiness()
         addToast({
           title: 'Checkpoint failed',
@@ -2545,7 +2517,7 @@ function SuperAdminFrameworkPackageEditor() {
   }
 
   const handleConfirmActivatePackage = async () => {
-    if (restrictedRegistration || !isEditMode || !packageId) return
+    if (!canActivatePackage || !packageId) return
     try {
       await activateFrameworkPackage({ packageId }).unwrap()
       setActivationDialogOpen(false)
@@ -2668,6 +2640,7 @@ function SuperAdminFrameworkPackageEditor() {
       className="super-admin-framework-packages super-admin-framework-package-editor container"
       aria-label="Framework package editor"
     >
+      <EditorHelp topic="framework-package-editor" label="Framework Package editor Help" />
       <PageHeader
         title={pageTitle}
         subtitle="Assemble deployable framework blueprints with governed access, sections, runtime settings, validations, workflow policies, and future output placeholders."
@@ -2680,7 +2653,7 @@ function SuperAdminFrameworkPackageEditor() {
           <PackageEditorErrorState message={packageAppError.message} onBack={handleBack} />
         ) : null}
 
-        {!isPackageLoading && !packageAppError ? (
+        {!isPackageLoading && !packageAppError && (!loadedPackageId || loadedPackage) ? (
           <Card variant="elevated" className="super-admin-framework-packages__card super-admin-framework-package-editor__card">
             <form className="super-admin-framework-package-editor__form" onSubmit={handleSubmit} noValidate>
               <Card.Body className="super-admin-framework-packages__card-body super-admin-framework-packages__card-body--compact super-admin-framework-package-editor__card-body">
@@ -3368,6 +3341,16 @@ function SuperAdminFrameworkPackageEditor() {
                   </TabView.Tab>
 
                   <TabView.Tab label={renderTabLabel('Discovery Policy', tabErrorCounts.discoveryPolicy)}>
+                    {!restrictedRegistration && <PackageConfigurationReadiness
+                      policy={form.discoveryPolicy}
+                      mapping={mappingReport}
+                      checkpoint={savedCheckpoint}
+                      state={checkpointState}
+                      draft={loadedPackage?.status === FRAMEWORK_PACKAGE_STATUSES.DRAFT}
+                      validated={validatedLock && !mappingIssue}
+                      summary={isEditMode ? loadedPackage?.discoveryPolicySummary : null}
+                      preview={!loadedPackage?.dependencyLock && latestCheckpointData?.dependencyLockPreview}
+                    />}
                     <DiscoveryPolicyPanel value={form.discoveryPolicy} onChange={(discoveryPolicy) => setForm((current) => ({ ...current, discoveryPolicy }))} disabled={directEditLocked || isCloneMode} summary={loadedPackage?.discoveryPolicySummary} errors={errors} />
                   </TabView.Tab>
                   <TabView.Tab label={renderTabLabel('Runtime', tabErrorCounts.runtime)}>
@@ -3767,7 +3750,7 @@ function SuperAdminFrameworkPackageEditor() {
                           value={form.uiContractKey ?? ''}
                           options={uiContractOptions}
                           onChange={(event) =>
-                            setForm((current) => ({ ...current, uiContractKey: event.target.value }))
+                            setForm((current) => ({ ...current, uiContractKey: event.target.value, refreshBinding: current.refreshBinding || savedBindingMismatch || undefined }))
                           }
                           helperText="Packages reference UI Contracts; presentation authoring stays in the UI Contract Registry."
                           error={errors.uiContractKey}
@@ -3794,7 +3777,7 @@ function SuperAdminFrameworkPackageEditor() {
                         aria-label="UI Contract version summary"
                       >
                         <Badge variant="neutral" size="md" pill outline>
-                          UI Contract Version: {selectedUiContract?.sourcePackageVersion ?? uiContractBinding?.version ?? '--'}
+                          UI Contract Version: {selectedUiContract?.sourcePackageVersion || selectedUiContract?.introducedInVersion || uiContractBinding?.version || '--'}
                         </Badge>
                         <Badge variant="neutral" size="md" pill outline>
                           Package Version: {form.version || '--'}
@@ -4019,7 +4002,7 @@ function SuperAdminFrameworkPackageEditor() {
                             size="sm"
                             onClick={handleRunCheckpoint}
                             loading={isRunningCheckpoint || isIntegrityFetching}
-                            disabled={restrictedRegistration || isRunningCheckpoint || isValidatingPackage || isSaving || isActivatingPackage}
+                            disabled={draftChanged || restrictedRegistration || isRunningCheckpoint || isValidatingPackage || isSaving || isActivatingPackage}
                           >
                             Re-run Checkpoint
                           </Button>
@@ -4665,6 +4648,14 @@ function SuperAdminFrameworkPackageEditor() {
                   </TabView.Tab>
                 </TabView>
 
+                {draftChanged && !mappingIssue && (
+                  <p role="status">Save your draft before validating the updated configuration.</p>
+                )}
+                {!restrictedRegistration && !isCloneMode && mappingIssue && (
+                  <p role="alert" className="super-admin-framework-package-editor__error">
+                    UI Contract — {mappingIssue}
+                  </p>
+                )}
                 {Object.keys(errors).length > 0 ? (
                   <p className="super-admin-framework-package-editor__error" role="alert">
                     Review the highlighted package fields and try again.

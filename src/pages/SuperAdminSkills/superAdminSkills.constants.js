@@ -116,7 +116,7 @@ export const INITIAL_RUNTIME_SKILL_FORM = Object.freeze({
   referenceAssets: Object.freeze([]),
 })
 
-export const INITIAL_RUNTIME_SKILLS = Object.freeze([
+export const INITIAL_RUNTIME_SKILLS = import.meta.env.PROD ? [] : Object.freeze([
   Object.freeze({
     id: 'skill-snapshot',
     key: 'snapshot',

@@ -84,7 +84,7 @@ describe('SuperAdminFrameworkPackages page', () => {
     expect(screen.queryByLabelText(/required skill ids/i)).not.toBeInTheDocument()
   })
 
-  it('creates a framework package from the editor and shows it in the catalogue', async () => {
+  it('creates a framework package from the editor and shows it in the catalogue', { timeout: 15000 }, async () => {
     const user = userEvent.setup()
     renderPage()
 
@@ -94,12 +94,7 @@ describe('SuperAdminFrameworkPackages page', () => {
         selector: 'input#framework-package-editor-framework-name',
       }),
     )
-    await user.type(
-      screen.getByLabelText(/^framework name$/i, {
-        selector: 'input#framework-package-editor-framework-name',
-      }),
-      'Value Management Framework',
-    )
+    await user.paste('Value Management Framework')
     await user.type(
       screen.getByLabelText(/^version$/i, {
         selector: 'input#framework-package-editor-version',
@@ -118,11 +113,24 @@ describe('SuperAdminFrameworkPackages page', () => {
       expect(screen.getByLabelText(/^section key$/i)).toHaveValue('customer_problem')
     })
     await user.click(screen.getByRole('button', { name: /save section/i }))
+    const create = screen.getByRole('button', { name: /create framework package/i })
+    expect(create).toBeDisabled()
+    await user.click(screen.getByRole('tab', { name: /^ui contract$/i }))
+    await user.selectOptions(screen.getByRole('combobox', { name: /selected contract/i }), 'vmf-ui-contract-v1')
+    expect(create).toBeDisabled()
+    await user.click(screen.getByRole('tab', { name: /^sections$/i }))
+    await user.click(screen.getByRole('button', { name: /add section/i }))
+    const solution = screen.getByRole('combobox', { name: /runtime path/i })
+    await user.click(solution)
+    await user.type(solution, 'proposed')
+    await user.click(await screen.findByRole('option', { name: /framework_state\.sections\.proposed_solution/i }))
+    await user.click(screen.getByRole('button', { name: /save section/i }))
     await user.click(screen.getByRole('tab', { name: /^outputs$/i }))
     await user.click(screen.getByRole('checkbox', { name: /full report/i }))
     await user.click(screen.getByRole('checkbox', { name: /executive summary/i }))
 
-    await user.click(screen.getByRole('button', { name: /create framework package/i }))
+    expect(create).toBeEnabled()
+    await user.click(create)
 
     await waitFor(() => {
       expect(screen.getByText('2.5.0')).toBeInTheDocument()

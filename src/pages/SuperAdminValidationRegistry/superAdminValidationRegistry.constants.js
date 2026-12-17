@@ -288,7 +288,7 @@ export const validateValidationRegistryForm = (form = {}, { isEditMode = false }
   return errors
 }
 
-export const INITIAL_VALIDATION_REGISTRY = Object.freeze([
+export const INITIAL_VALIDATION_REGISTRY = import.meta.env.PROD ? [] : Object.freeze([
   cloneValidationRegistryEntry({
     id: 'validation-required-sections-check',
     key: 'required-sections-check',

@@ -98,7 +98,7 @@ export const INITIAL_RUNTIME_AGENT_FORM = Object.freeze({
   runtimeExecutionMode: RUNTIME_AGENT_EXECUTION_MODES.SYSTEM,
 })
 
-export const INITIAL_RUNTIME_AGENTS = Object.freeze([
+export const INITIAL_RUNTIME_AGENTS = import.meta.env.PROD ? [] : Object.freeze([
   Object.freeze({
     id: 'agent-validator',
     key: 'validator',

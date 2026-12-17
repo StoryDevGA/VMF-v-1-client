@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { configureStore } from '@reduxjs/toolkit'
 import {
   runtimeControlApi,
+  readEditorCatalogue,
   buildRuntimeControlDetailRequest,
   buildRuntimeControlListRequest,
   buildRuntimeControlMutationRequest,
@@ -161,6 +162,135 @@ const prepareMockCertifiedFrameworkPackage = async (store, packageId = 'pkg-vmf-
 }
 
 describe('runtimeControlApi', () => {
+  it.each([
+    ['FrameworkPackage', 'packageId', 'pkg-vmf-230', 'frameworkName', 'X'.repeat(120), 'Framework name must be 120 characters or fewer'],
+    ['FrameworkPackage', 'packageId', 'pkg-vmf-230', 'version', '3.2.' + '1'.repeat(46), 'Version must be 50 characters or fewer'],
+    ['UiContract', 'uiContractId', 'ui-contract-vmf-ui-contract-v1', 'name', 'X'.repeat(160), 'Too big: expected string to have <=160 characters'],
+  ])('rejects an overlong %s %s %s %s before changing the record', async (entity, key, id, field, limit, message) => {
+    const store = createTestStore()
+    const read = async () => (await store.dispatch(runtimeControlApi.endpoints['get' + entity].initiate(id, {
+      forceRefetch: true, subscribe: false,
+    }))).data.data
+    const update = value => store.dispatch(runtimeControlApi.endpoints['update' + entity].initiate({
+      [key]: id, [field]: value,
+      ...(entity === 'UiContract' ? { expectedUpdatedAt: before.updatedAt } : {}),
+    }))
+    const before = structuredClone(await read())
+    const result = await update(limit + '1')
+    expect(result.error).toEqual({ status: 422, data: { error: {
+      code: 'VALIDATION_FAILED', message: 'Please check the form for errors.',
+      details: { [field]: message }, requestId: expect.stringMatching(/^[a-f0-9-]{36}$/i),
+    } } })
+    expect(await read()).toEqual(before)
+    expect((await update(' ' + limit + ' ')).error).toBeUndefined()
+    if (entity === 'UiContract') {
+      expect((await update('older snapshot')).error.status).toBe(409)
+      expect((await read()).name.trim()).toBe(limit)
+    }
+  })
+
+  it.each([
+    ['getFrameworkPackage', 'ss051-absent-package-acceptance', 'Framework package not found.'],
+    ['getUiContract', 'ui-contract-ss051-absent-acceptance', 'UI Contract was not found.'],
+  ])('reports an editor request reference for %s', async (endpoint, id, message) => {
+    const result = await createTestStore().dispatch(runtimeControlApi.endpoints[endpoint].initiate(id))
+    expect(result.error).toMatchObject({ status: 404, data: { error: {
+      code: 'NOT_FOUND', message, requestId: expect.stringMatching(/^[a-f0-9-]{36}$/i),
+    } } })
+  })
+
+  it('reports all missing mapping groups and an absent snapshot without certifying a preview', async () => {
+    const policy = {
+      contractVersion: 'framework-package-discovery-policy-v1',
+      policyKey: 'ss051-discovery-verification',
+      policyVersion: '1.0.0',
+      label: 'SS-051 test only - inactive',
+      sourcePolicy: {
+        allowedSourceTypes: [
+          'PUBLIC_URL',
+          'UPLOADED_FILE'
+        ],
+        requireSourceHash: true,
+        requireAcquisitionMetadata: true,
+        requireLineageReference: true,
+        preserveSourceLocation: true,
+        semanticExtraction: {
+          mode: 'HUMAN_REVIEW',
+          aiMayAssist: false,
+          candidateState: 'PENDING_REVIEW',
+          admissionRequired: true,
+          references: []
+        }
+      },
+      evidencePolicy: {
+        categories: [
+          'CUSTOMER_CONTEXT'
+        ],
+        coverageAreas: [
+          'customer-context'
+        ],
+        confidenceLevels: [
+          'LOW',
+          'MEDIUM',
+          'HIGH'
+        ],
+        materialityLevels: [
+          'MINOR',
+          'MATERIAL'
+        ],
+        reviewStates: [
+          'PENDING_REVIEW',
+          'ACCEPTED',
+          'REJECTED'
+        ],
+        acceptedObjectTypes: [],
+        ownerMappings: []
+      },
+      contradictionPolicy: {
+        canonicalOwner: 'CR',
+        mustRemainVisible: true,
+        resolutionRequiresGovernedReview: true,
+        aiMayNotResolveByAssertion: true,
+        blockingImpactIsOwnerDefined: true,
+        workflowRelevanceRules: []
+      },
+      sectionMapping: {
+        mode: 'EXACT',
+        algorithm: 'EXACT_RUNTIME_PATH',
+        requireMappingReceipt: true,
+        rules: []
+      },
+      readinessPolicy: {
+        requiredSections: [
+          'customer-context'
+        ],
+        requiredReasoningArtefacts: [],
+        requiredValidationResults: [],
+        blockingContradictionRules: [],
+        requiredAuthorizationDependencies: [],
+        readinessEvaluations: []
+      },
+      postLockDiscoveryPolicy: {
+        enabled: false,
+        mutateLockedRevision: false,
+        allowedDispositions: [],
+        references: []
+      }
+    }
+    const packageId = 'pkg-vmf-230'
+    __mutateRuntimeControlApiStateForTests(state => ({ ...state, frameworkPackages: state.frameworkPackages.map(pkg =>
+      pkg.id === packageId ? { ...pkg, dependencyLock: null, discoveryPolicy: policy } : pkg) }))
+    const result = await createTestStore().dispatch(runtimeControlApi.endpoints.runFrameworkPackageCheckpoint.initiate({ packageId, mode: 'FULL', persist: false }))
+    const checkpoint = result.data.data
+    expect(checkpoint.status).toBe('FAIL')
+    expect(checkpoint.errors.map(row => row.code).filter(code => code.startsWith('DISCOVERY_POLICY_'))).toEqual([
+      'DISCOVERY_POLICY_CONTRACT', 'DISCOVERY_POLICY_SOURCE_POLICY', 'DISCOVERY_POLICY_EVIDENCE_POLICY',
+      'DISCOVERY_POLICY_CONTRADICTION_POLICY', 'DISCOVERY_POLICY_SECTION_MAPPING', 'DISCOVERY_POLICY_READINESS_POLICY',
+    ])
+    expect(checkpoint.warnings.map(row => row.code)).toContain('DEPENDENCY_LOCK_SNAPSHOT')
+    expect(checkpoint.dependencyLockPreview.status).toBe('FAIL')
+  })
+
   const discoveryPolicy = { contractVersion: 'framework-package-discovery-policy-v1', policyKey: 'test-policy', policyVersion: '1.0.0' }
   it.each(['VALIDATED', 'ACTIVE', 'DEPRECATED'])('mock rejects policy edits on persisted %s packages', async (status) => {
     const store = createTestStore()
@@ -2927,4 +3057,13 @@ describe('runtimeControlApi', () => {
     expect(result.error?.data?.error?.details?.requiredSkillIds)
       .toBe('Active workflow policies cannot depend on only inactive runtime skill "skill-report".')
   })
+})
+
+it('resolves the 101st package and rejects partial or duplicated pages', async () => {
+  const rows = Array.from({ length: 101 }, (_, id) => ({ id, packageKey: 'source-' + id }))
+  const read = page => ({ data: { data: rows.slice((page - 1) * 100, page * 100), meta: { page, total: 101, totalPages: 2 } } })
+  expect((await readEditorCatalogue(read)).data.data[100]).toEqual(rows[100])
+  expect((await readEditorCatalogue(page => page === 1 ? read(page) : { error: { status: 503 } })).error.status).toBe(503)
+  rows[100] = rows[0]
+  expect((await readEditorCatalogue(read)).error.status).toBe(409)
 })

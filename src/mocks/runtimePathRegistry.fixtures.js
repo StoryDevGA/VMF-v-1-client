@@ -8,7 +8,7 @@ const withDerivedRuntimePathRegistryId = (entry) => ({
   ...entry,
   id: buildRuntimePathRegistryStableId(entry.pathKey),
 })
-export const INITIAL_RUNTIME_PATH_REGISTRY = Object.freeze([
+export const INITIAL_RUNTIME_PATH_REGISTRY = import.meta.env.PROD ? [] : Object.freeze([
   Object.freeze({
     id: 'path-vmf-id',
     pathKey: 'vmf.id',
@@ -761,7 +761,7 @@ export const INITIAL_RUNTIME_PATH_REGISTRY = Object.freeze([
   }),
 ].map(withDerivedRuntimePathRegistryId))
 
-export const INITIAL_RUNTIME_PATH_REGISTRY_STAGED = Object.freeze([
+export const INITIAL_RUNTIME_PATH_REGISTRY_STAGED = import.meta.env.PROD ? [] : Object.freeze([
   Object.freeze({
     pathKey: 'framework_state.lifecycle',
     label: 'Framework Lifecycle',

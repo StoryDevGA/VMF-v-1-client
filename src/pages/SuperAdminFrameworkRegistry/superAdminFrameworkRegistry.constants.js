@@ -61,7 +61,7 @@ export const INITIAL_FRAMEWORK_REGISTRY_FORM = Object.freeze({
   status: FRAMEWORK_REGISTRY_STATUSES.ACTIVE,
 })
 
-export const INITIAL_FRAMEWORK_REGISTRIES = Object.freeze([
+export const INITIAL_FRAMEWORK_REGISTRIES = import.meta.env.PROD ? [] : Object.freeze([
   Object.freeze({
     id: 'framework-vmf',
     frameworkKey: 'VMF',

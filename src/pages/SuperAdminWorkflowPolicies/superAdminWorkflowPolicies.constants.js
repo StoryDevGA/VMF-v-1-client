@@ -399,7 +399,7 @@ export const INITIAL_WORKFLOW_POLICY_FORM = Object.freeze({
   requiredSkillIds: [],
 })
 
-export const INITIAL_WORKFLOW_POLICIES = Object.freeze([
+export const INITIAL_WORKFLOW_POLICIES = import.meta.env.PROD ? [] : Object.freeze([
   Object.freeze({
     id: 'policy-vmf-publish',
     key: 'vmf-publish',

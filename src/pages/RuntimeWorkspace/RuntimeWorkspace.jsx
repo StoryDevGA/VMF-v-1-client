@@ -2092,6 +2092,8 @@ function ReferencedSectionComparison({ context, reference, revisionIndex }) {
 }
 
 function RuntimeSection({
+  hasWriteMarker,
+  reviewSaveNotice,
   upload,
   originalUploadPending,
   onCheckSectionUpload,
@@ -2138,11 +2140,13 @@ function RuntimeSection({
   const editable = Boolean(section?.editable)
   const isDirty = draftValue !== currentValue
   const isSaving = Boolean(disabled)
-  const canSave = editable && isDirty && !isSaving
+  const canWriteContext = editable && !reviewSaveNotice && Boolean(section.runtimePath?.trim() && hasWriteMarker && onSave)
+  const canSave = canWriteContext && isDirty && !isSaving
+  const blockedDraft = isDirty && !canWriteContext
   const canSaveAndNavigateBackward = Boolean(onSaveAndPrevious || (onSave && onPrevious))
   const canSaveAndNavigateForward = Boolean(onSaveAndNext || (onSave && onNext))
-  const canNavigateBackward = (canSave ? canSaveAndNavigateBackward : Boolean(onPrevious)) && !isSaving && !executingActionKey
-  const canNavigateForward = (canSave ? canSaveAndNavigateForward : Boolean(onNext)) && !isSaving && !executingActionKey
+  const canNavigateBackward = (canSave ? canSaveAndNavigateBackward : Boolean(onPrevious)) && !isSaving && !executingActionKey && !blockedDraft
+  const canNavigateForward = (canSave ? canSaveAndNavigateForward : Boolean(onNext)) && !isSaving && !executingActionKey && !blockedDraft
   const generatedContent = stringifyGeneratedContent(section?.generated)
   const acceptedContent = stringifyAcceptedContent(section?.accepted)
   const intelligence = getSectionIntelligence(section)
@@ -2231,6 +2235,7 @@ function RuntimeSection({
   const generateReasonId = `${section.key}-generate-section-reason`
   const regenerateReasonId = `${section.key}-regenerate-section-reason`
   const acceptReasonId = `${section.key}-accept-section-reason`
+  const saveWarningId = `${section.key}-validation-warning`
   const unsavedContextReasonId = `${section.key}-context-save-reason`
   const acceptDisabledReason = unsavedContextReason || getAcceptSectionDisabledReason({
     acceptedIsCurrent,
@@ -2594,11 +2599,16 @@ function RuntimeSection({
       <RuntimeValueControl
         section={section}
         value={draftValue}
-        editable={editable}
+        editable={canWriteContext}
         disabled={isSaving}
         onChange={handleChange}
       />
-      {editable ? (
+      {!canWriteContext && (
+        <p role="status">{reviewSaveNotice || (editable
+          ? 'Save unavailable. Refresh to check the section and its current version.'
+          : 'Save unavailable for this read-only section.')}</p>
+      )}
+      {canWriteContext ? (
         <div className="runtime-workspace__context-save-bar">
           <p id={unsavedContextReasonId}>
             {canSave || isSaving
@@ -2617,6 +2627,7 @@ function RuntimeSection({
               variant="primary"
               size="sm"
               disabled={!canSave}
+              aria-describedby={canSave ? saveWarningId : undefined}
               leftIcon={<MdSave aria-hidden="true" />}
             >
               {isSaving ? 'Saving' : 'Save Changes'}
@@ -3151,11 +3162,16 @@ function RuntimeSection({
                 {section.required ? (
                   <Badge variant="warning" size="sm" pill outline>Required</Badge>
                 ) : null}
-                <Badge variant={editable ? 'success' : 'neutral'} size="sm" pill outline>
-                  {editable ? 'Editable' : lockedInspection ? 'Locked Inspection Mode' : 'Read only preview'}
+                <Badge variant={canWriteContext ? 'success' : 'neutral'} size="sm" pill outline>
+                  {canWriteContext ? 'Editable' : lockedInspection ? 'Locked Inspection Mode' : 'Read only preview'}
                 </Badge>
               </div>
             </div>
+            {canSave && (
+              <p id={saveWarningId} role="status" className="runtime-workspace__insight-note">
+                Saving these changes clears the previous validation. Run validation again before submitting.
+              </p>
+            )}
             {tabbedSectionContent}
             {resolvedFeedback ? (
               <Status
@@ -3181,6 +3197,7 @@ function RuntimeSection({
                     leftIcon={<MdArrowBack aria-hidden="true" />}
                     aria-label="Previous"
                     title={previousActionTitle}
+                    aria-describedby={canSave ? saveWarningId : undefined}
                     onClick={handlePrevious}
                   >
                     <span className="sr-only">Previous</span>
@@ -3276,6 +3293,7 @@ function RuntimeSection({
                     leftIcon={<MdArrowForward aria-hidden="true" />}
                     aria-label="Next"
                     title={nextActionTitle}
+                    aria-describedby={canSave ? saveWarningId : undefined}
                     onClick={handleNext}
                   >
                     <span className="sr-only">Next</span>
@@ -6464,7 +6482,8 @@ function RuntimeWorkspace() {
     return acc
   }, {})
   const sidePanelActions = actions.filter((action) =>
-    !SECTION_ACTION_KEY_SET.has(getRuntimeActionKey(action))
+    getRuntimeActionKey(action) !== 'SAVE'
+    && !SECTION_ACTION_KEY_SET.has(getRuntimeActionKey(action))
     && !DISCOVERY_ACTION_KEY_SET.has(getRuntimeActionKey(action)),
   )
   const homeLifecycleActions = sidePanelActions.filter(action => [
@@ -6492,6 +6511,17 @@ function RuntimeWorkspace() {
     || normalizeRuntimeActionToken(renderer?.lifecycle?.runtimeStatus || runtimeInstance?.status) === 'LOCKED'
     || lifecycleStage === 'LOCKED',
   )
+  const inReview = lifecycleStage === 'IN_REVIEW'
+    || normalizeRuntimeActionToken(renderer?.readiness?.state) === 'IN_REVIEW'
+    || [renderer?.lifecycle?.executionStatus, runtimeInstance?.executionStatus]
+      .some(status => normalizeRuntimeActionToken(status) === 'WAITING_APPROVAL')
+    || (renderer?.readiness?.submittedForReview === true && !isRuntimeLifecycleImmutable && !isRuntimeLockedForInspection)
+  const reopenAction = sidePanelActions.find(action => action.enabled && getRuntimeActionKey(action) === 'RETURN_TO_DRAFT')
+  const reviewSaveNotice = inReview
+    ? 'Save unavailable while this version is in review.' + (reopenAction
+      ? ' To edit, use “' + getRuntimeActionLabel(reopenAction, 'Return to Draft') + '” first.'
+      : '')
+    : ''
   const fileScope = { runtimeInstanceId, customerId, tenantId, sessionRevision: getSessionRevision() }
   const policyRead = useGetDocumentUploadPolicyQuery(fileScope, { skip: !isWorkbench || !runtimeStateScopeReady || !runtimeInstanceId || isRuntimeLockedForInspection || isRuntimeLifecycleImmutable })
   const workbenchUpload = { ...fileScope, basis: runtimeInstance?.updatedAt, policy: readDocumentUploadPolicy(policyRead), policyRead }
@@ -6589,6 +6619,8 @@ function RuntimeWorkspace() {
   ].map((value) => String(value ?? '').trim()).filter(Boolean)
   const contextRenderer = routeRuntimeId && rendererRuntimeIds.includes(routeRuntimeId) ? renderer : null
   const contextRuntimeInstance = contextRenderer?.runtimeInstance ?? null
+  const hasCurrentWriteMarker = Boolean(contextRuntimeInstance?.updatedAt)
+    && !runtimeStateRefreshInFlight && !workspaceLoading && !appError
   const controlledNativeId = controlledOutcomeRuntimeId(contextRuntimeInstance?.runtimeInstanceKey || routeRuntimeId)
   const controlledRunRead = useGetRuntimeSyntheticOutcomeRunQuery(
     { runtimeInstanceId: controlledNativeId, customerId, tenantId, sessionRevision: getSessionRevision() },
@@ -6662,6 +6694,16 @@ function RuntimeWorkspace() {
           ),
         }
       : null,
+    contextReadiness?.state && {
+      key: 'readiness',
+      label: 'Readiness ' + formatRuntimeTokenLabel(contextReadiness.state),
+      variant: getTokenStatusVariant(contextReadiness.state),
+    },
+    contextRenderer?.lifecycle?.executionStatus && {
+      key: 'execution',
+      label: 'Execution ' + formatRuntimeTokenLabel(contextRenderer.lifecycle.executionStatus),
+      variant: getTokenStatusVariant(contextRenderer.lifecycle.executionStatus),
+    },
     contextRenderer?.validation?.state
       ? {
           key: 'validation',
@@ -7174,6 +7216,7 @@ function RuntimeWorkspace() {
   }
 
   const handleSaveSection = async ({ section, value, saveAndNext = false }) => {
+    if (inReview || !hasCurrentWriteMarker) return false
     const runtimePath = section?.runtimePath
     if (!runtimePath) return false
     if (uploadingSectionEvidencePath === runtimePath) {
@@ -8497,6 +8540,8 @@ function RuntimeWorkspace() {
           ) : activeSection ? (
             <ul className="runtime-workspace__section-list" aria-label="Runtime section cards">
               <RuntimeSection
+                hasWriteMarker={hasCurrentWriteMarker}
+                reviewSaveNotice={reviewSaveNotice}
                 key={`${acquisitionScopeKey}-${activeSection.key ?? activeSection.runtimePath}-${stringifyValue(activeSection.value)}`}
                 upload={workbenchUpload}
                 originalUploadPending={sectionUploadAttempts.current.has(sectionUploadKey(activeSection))}

@@ -7,10 +7,19 @@
 3. Touch only what you must. Clean up only your own mess.
 4. Define success criteria. Loop until verified.
 
+## Mandatory release hygiene review
+
+Apply this to every code review and handover, including uncommitted work. Report each check as PASS, FAIL or UNVERIFIED with evidence. An unresolved material finding blocks release clearance. Never infer clearance from a green test suite.
+
+1. Reconcile both repositories against HEAD, including staged, unstaged, untracked, renamed and deleted files. Inspect ignored inputs, public directories, build scripts, deployment configuration and copy rules. Classify temporary tools, logs, local data, generated files, backups and unexplained names. Require functional names and a maintained caller. Identify inherited items separately. Never delete by filename alone.
+2. Inspect new and changed code, Help, configuration and fixtures for credentials, personal paths or names, emails, endpoints, tenant or revision identifiers, fixed dates, environment labels, provider identifiers, prices, budgets and limits. Redact sensitive results. Distinguish contractual constants from deployment settings. Require a named authoritative configuration source, validation and safe failure for changeable values.
+3. Verify the actual deliverable in isolation. For client changes inspect the production asset graph and bundled content with mock opt-in set and an adverse inherited NODE_ENV, including fixture identifiers and private text. For API changes reconcile image or host inputs against intended runtime files, including hidden and ignored paths. State which checks used a built artifact and which used only source rules. Keep diagnostics and raw evidence outside repositories. Never deploy to prove cleanliness.
+4. Add repeatable negative tests for discovered gaps. Record commands, reviewed source identity, artifact inventory, unresolved exceptions and owners. Independently recheck after corrections. Include a distinct release hygiene verdict and limitations in the review and Human Comprehension Plan.
+
 ## Repository Housekeeping
 
 - Keep raw server/test/build captures and temporary diagnostic tools outside this repository, under C:\Dev\StoryLineOS\VMF-Evidence in a dated workstream folder. Do not redirect output into root log files. Generated analysis caches may be recreated by their tools.
-- Keep source/tests in src/, assets in public/, maintained scripts/, dependencies node_modules/, Git metadata and existing environment/build/test/lint/tooling settings. Retain copy_paste.sh because package release commands call it; housekeeping does not authorize running release commands.
+- Keep source/tests in src/, assets in public/, maintained scripts/, dependencies node_modules/, Git metadata and existing environment/build/test/lint/tooling settings. The retired copy_paste.sh refuses direct copies. Approved release commands require STORYLINE_RELEASE_ROOT and use scripts/build-release.mjs. Housekeeping never authorizes a release.
 - docs/help/ contains application-imported articles, images and publication metadata. It is a required build input, including ignored files. Retain dist/ for existing preview and release-copy commands. Canonical project planning/reference documentation remains in ../docs/.
 - Historical logs, caches and local verification evidence were preserved in the [6 November 2026 client cleanup record](C:/Dev/StoryLineOS/VMF-Evidence/workspace-cleanup/2026-11-06-client-cleanup/README.md).
 
@@ -21,6 +30,8 @@
 - Prefer adapting that standard over creating a new page-specific pattern.
 
 ## New Sprint Thread Preflight (Mandatory)
+
+- Every sprint agent must follow the [workspace HCP standard](../AGENTS.md#human-comprehension-plan-for-every-sprint-mandatory) and [shared template](../docs/references/templates/human-comprehension-plan-template.md) in the parent VMF workspace. Update the sprint’s single numbered plan after each change, verification and review. For each file, trace the user or system event through the handler or component to the visible result, state or API effects, failure behaviour and evidence.
 
 - Every new frontend sprint thread starts with the root [Sprint Engineering Preflight Standard](../docs/references/sprint-engineering-preflight-standard.md), not with code edits.
 - Complete the preflight template under `../docs/generated/harness-runs/<workstream>/<date>-<slug>/` before implementation. A prior thread, prior summary, or passing build does not replace this step.

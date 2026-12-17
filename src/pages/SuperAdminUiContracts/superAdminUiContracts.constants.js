@@ -1,3 +1,4 @@
+import { WORKFLOW_POLICY_GOVERNED_ACTION_OPTIONS } from '../SuperAdminWorkflowPolicies/superAdminWorkflowPolicies.constants.js'
 import { DEFAULT_TABLE_PAGE_SIZE } from '../../components/Table/tableConstants.js'
 
 export const UI_CONTRACT_STATUSES = Object.freeze({
@@ -156,7 +157,7 @@ export const normalizeLifecycleStageRows = (lifecycleStages = []) =>
 export const normalizeActionRows = (actions = []) =>
   (Array.isArray(actions) ? actions : []).map((action) => {
     const actionKey = String(action.actionKey ?? '').trim().toUpperCase()
-    const governedAction = String(action.governedAction ?? actionKey).trim().toUpperCase()
+    const governedAction = String(action.governedAction ?? '').trim().toUpperCase()
     return {
       actionKey,
       governedAction,
@@ -184,6 +185,7 @@ export const buildDefaultSectionPresentation = ({
   runtimePath = '',
   sourcePackageKey = '',
   required = false,
+  runtimeManaged = false,
   displayOrder = 10,
 } = {}) => {
   const label = buildSectionLabelFromKey(sectionKey)
@@ -198,10 +200,10 @@ export const buildDefaultSectionPresentation = ({
     helpText: '',
     placeholder: label ? `Enter ${label.toLowerCase()}...` : '',
     displayOrder,
-    isVisible: true,
-    isEditable: true,
+    isVisible: !runtimeManaged,
+    isEditable: !runtimeManaged,
     isRequiredDisplay: Boolean(required),
-    isReadOnlyDisplay: false,
+    isReadOnlyDisplay: runtimeManaged,
     isCollapsedByDefault: false,
     sectionGroup: '',
     iconKey: '',
@@ -315,8 +317,49 @@ const normalizeNullableVersion = (value) => {
   return normalized || null
 }
 
-const normalizePackageSectionKey = (value) => String(value ?? '').trim().toLowerCase()
+export const normalizePackageSectionKey = (value) => String(value ?? '').trim().toLowerCase()
 const normalizePackageRuntimePath = (value) => String(value ?? '').trim()
+
+export function sectionIdentityIssue(rows) {
+  if (!Array.isArray(rows)) return 'Section data is unavailable. Reload the package before continuing.'
+  const keys = new Set()
+  const paths = new Set()
+  for (const row of rows) {
+    const key = normalizePackageSectionKey(row?.sectionKey)
+    const path = normalizePackageRuntimePath(row?.runtimePath)
+    if (!key || keys.has(key)) return 'Section keys must be present and unique. Review ' + (key || 'the blank key') + '.'
+    keys.add(key)
+    if (isCustomSectionPresentation(row)) continue
+    if (!path || paths.has(path)) return 'Missing or duplicate runtime path for ' + key + '. Review the source package.'
+    paths.add(path)
+  }
+  return ''
+}
+
+export function governedActionsFor(sourcePackage, policies = []) {
+  const bound = new Set((sourcePackage?.workflowBindings ?? []).map(row => String(row.policyKey ?? '').trim().toUpperCase()).filter(Boolean))
+  const forbidden = new Set([...bound].flatMap(key => [key, key.replaceAll('-', '_')]))
+  const allowed = new Set(WORKFLOW_POLICY_GOVERNED_ACTION_OPTIONS.map(option => option.value))
+  for (const policy of policies) {
+    const key = String(policy.key ?? '').trim().toUpperCase()
+    if (bound.has(key) && policy.status === 'ACTIVE' && policy.governedAction) {
+      allowed.add(policy.governedAction.trim().toUpperCase())
+    }
+  }
+  for (const key of forbidden) allowed.delete(key)
+  return { allowed, forbidden }
+}
+
+export function managedSectionVisibilityIssue(packageSections, contractSections) {
+  const managedKeys = new Set(packageSections
+    .filter(row => row.sectionMode === 'RUNTIME_MANAGED')
+    .map(row => normalizePackageSectionKey(row.sectionKey)))
+  const visible = contractSections.find(row => !isCustomSectionPresentation(row)
+    && row.isVisible !== false && managedKeys.has(normalizePackageSectionKey(row.sectionKey)))
+  return visible
+    ? `Runtime-managed section ${visible.sectionKey} must remain hidden. Clear Visible in the UI Contract editor.`
+    : ''
+}
 
 const validateSectionMappings = (sections = [], sourcePackage = null) => {
   const packageBackedSections = sections.filter((section) => !isCustomSectionPresentation(section))
@@ -326,14 +369,21 @@ const validateSectionMappings = (sections = [], sourcePackage = null) => {
       : ''
   }
 
-  const packageSections = Array.isArray(sourcePackage.sections) ? sourcePackage.sections : []
+  const packageSections = sourcePackage.sections
+  const identityIssue = sectionIdentityIssue(packageSections) || sectionIdentityIssue(sections)
+  if (identityIssue) return identityIssue
+  const wrongSource = packageBackedSections.find(row => row.sourcePackageKey && row.sourcePackageKey !== sourcePackage.packageKey)
+  if (wrongSource) return 'Review the source package for ' + wrongSource.sectionKey + '. Sync only after confirming the selected package.'
+
   const packageSectionByKey = new Map(
     packageSections
       .map((section) => [normalizePackageSectionKey(section?.sectionKey), section])
       .filter(([sectionKey]) => Boolean(sectionKey)),
   )
+  const collision = sections.find(row => isCustomSectionPresentation(row)
+    && packageSectionByKey.has(normalizePackageSectionKey(row.sectionKey)))
+  if (collision) return 'Rename the custom row that conflicts with package section ' + collision.sectionKey + '.'
   const mappedSectionKeys = new Set()
-  const emptyRuntimePathKeys = []
   const orphanedSectionKeys = []
   const runtimePathMismatchKeys = []
 
@@ -342,11 +392,6 @@ const validateSectionMappings = (sections = [], sourcePackage = null) => {
     if (!sectionKey) return
 
     const runtimePath = normalizePackageRuntimePath(section.runtimePath)
-    if (!runtimePath) {
-      emptyRuntimePathKeys.push(sectionKey)
-      return
-    }
-
     const packageSection = packageSectionByKey.get(sectionKey)
     if (!packageSection) {
       orphanedSectionKeys.push(sectionKey)
@@ -361,14 +406,7 @@ const validateSectionMappings = (sections = [], sourcePackage = null) => {
     mappedSectionKeys.add(sectionKey)
   })
 
-  const missingRequiredSectionKeys = packageSections
-    .filter((section) => section?.required === true)
-    .map((section) => normalizePackageSectionKey(section?.sectionKey))
-    .filter((sectionKey) => sectionKey && !mappedSectionKeys.has(sectionKey))
-
-  if (emptyRuntimePathKeys.length > 0) {
-    return `Package-backed UI Contract sections require runtime paths: ${emptyRuntimePathKeys.join(', ')}.`
-  }
+  const missingSectionKeys = [...packageSectionByKey.keys()].filter(key => !mappedSectionKeys.has(key))
 
   if (orphanedSectionKeys.length > 0) {
     return `UI Contract sections must exist in the source package unless marked custom: ${orphanedSectionKeys.join(', ')}.`
@@ -378,14 +416,16 @@ const validateSectionMappings = (sections = [], sourcePackage = null) => {
     return `UI Contract section runtime paths must match the source package: ${runtimePathMismatchKeys.join(', ')}.`
   }
 
-  if (missingRequiredSectionKeys.length > 0) {
-    return `Required package sections must have mapped UI Contract sections: ${missingRequiredSectionKeys.join(', ')}.`
+  if (missingSectionKeys.length) {
+    return 'Sync the missing package sections before saving: ' + missingSectionKeys.join(', ') + '.'
   }
 
-  return ''
+  return managedSectionVisibilityIssue(packageSections, sections)
 }
 
-export const validateUIContractForm = (form = {}, { isEditMode = false, sourcePackage = null } = {}) => {
+export const validateUIContractForm = (form = {}, {
+  isEditMode = false, sourcePackage = null, policies = [], policiesIncomplete = false, originalSections = [],
+} = {}) => {
   const errors = {}
   const uiContractKey = String(form.uiContractKey ?? '').trim().toLowerCase()
   const frameworkKeys = parseUIContractList(form.frameworkKeys, { upper: true })
@@ -422,7 +462,25 @@ export const validateUIContractForm = (form = {}, { isEditMode = false, sourcePa
     errors.sourceFrameworkKey = 'Source framework key must use uppercase letters, numbers, or underscores.'
   }
 
-  if (sections.some((section) => !section.sectionKey)) {
+  if (sourcePackageKey && (!sourcePackage || sourcePackage.packageKey !== sourcePackageKey ||
+      sourcePackage.version !== sourcePackageVersion || sourcePackage.frameworkKey !== sourceFrameworkKey)) {
+    errors.sourcePackageKey = 'Confirm the exact source package, version and framework before saving.'
+  }
+
+  if (sourcePackage && (!['DRAFT', 'VALIDATED', 'ACTIVE'].includes(sourcePackage.status)
+      || !frameworkKeys.includes(sourcePackage.frameworkKey))) {
+    errors.sourcePackageKey = 'Choose a draft, validated or active package from a selected framework.'
+  }
+  if (!sourcePackageKey && (sourcePackageVersion || sourceFrameworkKey)) {
+    errors.sourcePackageKey = 'Select the source package explicitly. A framework and version alone cannot identify it.'
+  }
+
+  const lost = originalSections.find(row => row.isVisible === false && !sections.some(section =>
+    normalizePackageSectionKey(section.sectionKey) === normalizePackageSectionKey(row.sectionKey)
+    && isCustomSectionPresentation(row) === isCustomSectionPresentation(section)))
+  if (lost) {
+    errors.sections = 'Keep the original hidden section ' + lost.sectionKey + ' in the contract.'
+  } else if (sections.some((section) => !section.sectionKey)) {
     errors.sections = 'Each section requires a section key.'
   } else if (sections.some((section) => section.isVisible !== false && !section.label)) {
     errors.sections = 'Visible sections require a label.'
@@ -449,6 +507,17 @@ export const validateUIContractForm = (form = {}, { isEditMode = false, sourcePa
     errors.actions = 'Action keys must be unique.'
   } else if (duplicateVisibleOrder(actions)) {
     errors.actions = 'Visible action display order values must be unique.'
+  } else {
+    const { allowed, forbidden } = governedActionsFor(sourcePackage, policies)
+    const invalid = actions.find(row => row.isVisible && !allowed.has(row.governedAction))
+    if (invalid) {
+      const verb = invalid.governedAction
+      errors.actions = forbidden.has(verb)
+        ? verb + ' is a policy key. Choose its governed action instead.'
+        : policiesIncomplete
+          ? 'Cannot verify ' + verb + ' against the workflow catalogue. Reload before saving.'
+          : 'Choose a registered action or an active workflow action bound to this package instead of ' + verb + '.'
+    }
   }
 
   const payload = {
@@ -477,7 +546,7 @@ export const validateUIContractForm = (form = {}, { isEditMode = false, sourcePa
   return { errors, payload }
 }
 
-export const INITIAL_UI_CONTRACTS = Object.freeze([
+export const INITIAL_UI_CONTRACTS = import.meta.env.PROD ? [] : Object.freeze([
   cloneUIContract({
     id: 'ui-contract-vmf-ui-contract-v1',
     uiContractKey: 'vmf-ui-contract-v1',
@@ -492,7 +561,7 @@ export const INITIAL_UI_CONTRACTS = Object.freeze([
     sourcePackageKey: 'vmf-2-3-1',
     sourcePackageVersion: '2.3.1',
     sourceFrameworkKey: 'VMF',
-    // UI Contract table rendering needs at least one of resolvedAt, updatedAt, or createdAt.
+    updatedAt: '2026-04-29T07:45:00.000Z',
     resolvedAt: '2026-04-29T07:45:00.000Z',
     sections: [
       {

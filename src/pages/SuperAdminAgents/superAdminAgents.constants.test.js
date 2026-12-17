@@ -21,6 +21,9 @@ describe('superAdminAgents.constants', () => {
     expect(agent.executionPlan).toEqual([
       {
         skillId: 'skill-snapshot',
+        stepKey: 'run-skill-snapshot-1',
+        order: 1,
+        required: true,
         readsFrom: ['vmf.sections.icp'],
         writesTo: ['runtime.validationResult'],
       },
@@ -47,6 +50,9 @@ describe('superAdminAgents.constants', () => {
     expect(form.executionPlan).toEqual([
       {
         skillId: 'skill-snapshot',
+        stepKey: 'run-skill-snapshot-1',
+        order: 1,
+        required: true,
         description: 'Capture baseline state.',
         readsFrom: ['vmf.sections.icp'],
         writesTo: ['runtime.validationResult'],
@@ -98,6 +104,9 @@ describe('superAdminAgents.constants', () => {
     expect(result.payload.executionPlan).toEqual([
       {
         skillId: 'skill-snapshot',
+        stepKey: 'run-skill-snapshot-1',
+        order: 1,
+        required: true,
         description: '',
         readsFrom: ['vmf.sections.icp'],
         writesTo: ['runtime.validationResult'],

@@ -258,7 +258,7 @@ export const INITIAL_FRAMEWORK_PACKAGE_FORM = Object.freeze({
   requiresValidationBeforePublish: true,
 })
 
-export const INITIAL_FRAMEWORK_PACKAGES = Object.freeze([
+export const INITIAL_FRAMEWORK_PACKAGES = import.meta.env.PROD ? [] : Object.freeze([
   Object.freeze({
     id: 'pkg-vmf-231',
     frameworkKey: 'VMF',

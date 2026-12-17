@@ -142,7 +142,7 @@ export const validateSkillRoleRegistryForm = (form = {}) => {
   return errors
 }
 
-export const INITIAL_SKILL_ROLE_REGISTRY = Object.freeze([
+export const INITIAL_SKILL_ROLE_REGISTRY = import.meta.env.PROD ? [] : Object.freeze([
   Object.freeze({
     id: buildSkillRoleRegistryStableId('READER'),
     roleKey: 'READER',

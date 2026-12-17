@@ -8431,6 +8431,7 @@ describe('RuntimeWorkspace', () => {
       'title',
       'Save unsaved additional context and continue to the next guided section.',
     )
+    expect(nextButton).toHaveAccessibleDescription('Saving these changes clears the previous validation. Run validation again before submitting.')
     await user.click(nextButton)
 
     expect(mutateRuntimeState).toHaveBeenCalledWith({
@@ -8601,6 +8602,7 @@ describe('RuntimeWorkspace', () => {
       'title',
       'Save unsaved additional context and return to the previous guided section.',
     )
+    expect(previousButton).toHaveAccessibleDescription('Saving these changes clears the previous validation. Run validation again before submitting.')
     await user.click(previousButton)
 
     expect(mutateRuntimeState).toHaveBeenCalledWith({
@@ -8927,32 +8929,73 @@ describe('RuntimeWorkspace', () => {
     })
   })
 
-  it('blocks saving when the renderer projection is missing updatedAt', async () => {
-    const user = userEvent.setup()
-    const { updatedAt: _updatedAt, ...runtimeWithoutUpdatedAt } = rendererPayload.runtimeInstance
+  it('keeps presentation Save out of governed workbench commands', () => {
     useGetRuntimeRendererQuery.mockReturnValue({
-      data: {
-        data: {
-          ...rendererPayload,
-          runtimeInstance: runtimeWithoutUpdatedAt,
+      data: { data: { ...rendererPayload, actions: [
+        { actionKey: 'CUSTOM_SAVE', governedAction: 'SAVE', buttonLabel: 'Generic save', enabled: true },
+        { actionKey: 'RUN_VALIDATION', governedAction: 'RUN_VALIDATION', buttonLabel: 'Run validation', enabled: true },
+      ] } },
+      refetch: refetchRenderer,
+    })
+    renderRuntimeWorkspace()
+    expect(screen.queryByRole('button', { name: /generic save/i })).toBeNull()
+    expect(screen.getByRole('button', { name: /run validation/i })).toBeEnabled()
+  })
+
+  it.each([
+    ['submission flag', { readiness: { submittedForReview: true } }, true],
+    ['lifecycle', { lifecycle: { stage: 'IN_REVIEW' } }, false],
+    ['readiness', { readiness: { state: 'IN_REVIEW' } }, false],
+    ['execution', { lifecycle: { executionStatus: 'WAITING_APPROVAL' } }, false],
+    ['instance', { runtimeInstance: { ...rendererPayload.runtimeInstance, executionStatus: 'WAITING_APPROVAL' } }, false],
+  ])('protects submitted context based on %s', async (_, projection, enabled) => {
+    const user = userEvent.setup()
+    useGetRuntimeRendererQuery.mockReturnValue({
+      data: { data: {
+        ...rendererPayload,
+        ...projection,
+        actions: [{ actionKey: 'RETURN_TO_DRAFT', buttonLabel: 'Reopen version', enabled }],
+      } },
+      refetch: refetchRenderer,
+    })
+    renderRuntimeWorkspace()
+    await user.click(screen.getByRole('button', { name: /customer problem/i }))
+    selectRuntimeSectionTab('Context')
+    const field = screen.getByLabelText('Customer Problem', { exact: true })
+    expect(field).toHaveAttribute('readonly')
+    const notice = screen.getByText(/save unavailable while this version is in review/i)
+    expect(notice.textContent.includes('Reopen version')).toBe(enabled)
+    expect(screen.queryByRole('button', { name: /^save changes$/i })).toBeNull()
+    fireEvent.submit(field.closest('form'))
+    expect(mutateRuntimeState).not.toHaveBeenCalled()
+    expect(executeRuntimeAction).not.toHaveBeenCalled()
+  })
+
+  it.each(['updatedAt', 'runtimePath', 'current route', 'completed refresh'])('withholds section writes without %s', async (missing) => {
+    const user = userEvent.setup()
+    useGetRuntimeRendererQuery.mockReturnValue({
+      data: { data: {
+        ...rendererPayload,
+        runtimeInstance: {
+          ...rendererPayload.runtimeInstance,
+          ...(missing === 'updatedAt' && { updatedAt: null }),
+          ...(missing === 'current route' && { runtimeInstanceKey: 'another-runtime' }),
         },
-      },
-      isLoading: false,
-      isFetching: false,
-      error: null,
+        sections: rendererPayload.sections.map(section => missing === 'runtimePath' && section.key === 'customer_problem'
+          ? { ...section, runtimePath: '' } : section),
+      } },
+      isFetching: missing === 'completed refresh',
       refetch: refetchRenderer,
     })
 
     renderRuntimeWorkspace()
     await user.click(screen.getByRole('button', { name: /customer problem/i }))
-
     selectRuntimeSectionTab('Context')
     const field = screen.getByLabelText('Customer Problem', { exact: true })
-    await user.clear(field)
-    await user.type(field, 'Updated value without marker.')
-    await user.click(screen.getByRole('button', { name: /^save changes$/i }))
-
-    expect(await screen.findByText(/runtime projection is missing its concurrency marker/i)).toBeInTheDocument()
+    expect(field).toHaveAttribute('readonly')
+    expect(screen.getByText(/save unavailable.*refresh/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^save changes$/i })).toBeNull()
+    fireEvent.submit(field.closest('form'))
     expect(mutateRuntimeState).not.toHaveBeenCalled()
     expect(refetchRenderer).not.toHaveBeenCalled()
   })
@@ -9782,6 +9825,9 @@ describe('RuntimeWorkspace', () => {
     })
     expect(within(contextRegion).getByRole('group', { name: /customer problem context changes/i })).toBeInTheDocument()
     expect(within(contextRegion).getByRole('button', { name: /^save changes$/i })).toBeEnabled()
+    expect(within(contextRegion).getByRole('button', { name: /^save changes$/i })).toHaveAccessibleDescription(
+      'Saving these changes clears the previous validation. Run validation again before submitting.',
+    )
     expect(within(contextRegion).getByRole('button', { name: /^discard$/i })).toBeEnabled()
     expect(screen.queryByRole('button', { name: /^save$/i })).not.toBeInTheDocument()
 
